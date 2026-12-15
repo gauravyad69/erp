@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   currencyExponent,
+  decimalStringToMinorUnits,
   decimalStringsEqual,
   formatDecimalString,
   formatMinorUnits,
@@ -41,5 +42,15 @@ describe('decimal-string money helpers', () => {
     expect(formatMinorUnits('0', 'USD')).toBe('0.00');
     expect(formatMinorUnits('500', 'JPY')).toBe('500');
     expect(() => minorToDecimalString('12.99', 'USD')).toThrow();
+  });
+
+  it('converts decimal strings to integer minor units per currency exponent', () => {
+    expect(decimalStringToMinorUnits('1299.00', 'USD')).toBe('129900');
+    expect(decimalStringToMinorUnits('0.05', 'USD')).toBe('5');
+    expect(decimalStringToMinorUnits('-2.50', 'USD')).toBe('-250');
+    expect(decimalStringToMinorUnits('500', 'JPY')).toBe('500');
+    expect(decimalStringToMinorUnits('1.234', 'BHD')).toBe('1234');
+    expect(() => decimalStringToMinorUnits('1.005', 'USD')).toThrow();
+    expect(() => decimalStringToMinorUnits('abc', 'USD')).toThrow();
   });
 });

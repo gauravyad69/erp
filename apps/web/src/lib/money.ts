@@ -117,3 +117,21 @@ export function minorToDecimalString(minor: string, currency: string): string {
 export function formatMinorUnits(minor: string, currency: string): string {
   return formatDecimalString(minorToDecimalString(minor, currency), currencyExponent(currency));
 }
+
+/**
+ * Convert a decimal string (e.g. "1299.00") to integer minor units as a
+ * string by scaling per the currency exponent — string/bigint only, never
+ * floats. Throws when the value carries non-zero precision beyond the
+ * currency's minor unit (no silent rounding).
+ */
+export function decimalStringToMinorUnits(value: string, currency: string): string {
+  const parsed = parseDecimal(value);
+  const exponent = currencyExponent(currency);
+  if (parsed.fracPart.length > exponent) {
+    const extra = parsed.fracPart.slice(exponent);
+    if (/[1-9]/.test(extra)) {
+      throw new Error(`Invalid decimal amount: ${value}`);
+    }
+  }
+  return toScaledBigInt(parsed, exponent).toString();
+}

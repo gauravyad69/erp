@@ -56,6 +56,8 @@ export interface InvoiceLineInput {
   warehouseId?: string;
   /** Optional tax rate as a decimal string, e.g. "10" or "7.5" (percent). */
   taxRatePercent?: string;
+  /** Optional tax code id; wins over taxRatePercent when both are set. */
+  taxCodeId?: string;
 }
 
 export interface InventoryItem {
@@ -535,6 +537,486 @@ export function getPayrollRuns(): Promise<PayrollRun[]> {
 /** POST /hr/payroll-runs */
 export function createPayrollRun(input: CreatePayrollRunInput): Promise<PayrollRun> {
   return request<PayrollRun>('/hr/payroll-runs', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export type MemberRole = 'owner' | 'admin' | 'accountant' | 'sales' | 'hr' | 'viewer';
+
+export interface Tenant {
+  id: string;
+  name: string;
+  slug: string;
+  baseCurrency: string;
+  timezone: string;
+}
+
+export interface CreateTenantInput {
+  name: string;
+  slug: string;
+  baseCurrency?: string;
+  timezone?: string;
+}
+
+export interface Member {
+  userId: string;
+  email: string;
+  name: string;
+  role: MemberRole;
+  /** Present on list responses; may be absent on create/update responses. */
+  createdAt?: string;
+}
+
+export interface AddMemberInput {
+  email: string;
+  role: MemberRole;
+  name?: string;
+  /** Required by the API when the email is new. */
+  password?: string;
+}
+
+export interface Notification {
+  id: string;
+  type: string;
+  title: string;
+  body: string | null;
+  aggregateType: string | null;
+  aggregateId: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface AuditLog {
+  id: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  actorUserId: string | null;
+  before: unknown;
+  after: unknown;
+  createdAt: string;
+}
+
+/** POST /tenants (201) */
+export function createTenant(input: CreateTenantInput): Promise<Tenant> {
+  return request<Tenant>('/tenants', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** GET /tenants/:tenantId/members */
+export function getMembers(tenantId: string): Promise<Member[]> {
+  return request<Member[]>(`/tenants/${tenantId}/members`);
+}
+
+/** POST /tenants/:tenantId/members */
+export function addMember(tenantId: string, input: AddMemberInput): Promise<Member> {
+  return request<Member>(`/tenants/${tenantId}/members`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** PATCH /tenants/:tenantId/members/:userId { role } */
+export function updateMemberRole(
+  tenantId: string,
+  userId: string,
+  role: MemberRole,
+): Promise<Member> {
+  return request<Member>(`/tenants/${tenantId}/members/${userId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ role }),
+  });
+}
+
+/** DELETE /tenants/:tenantId/members/:userId */
+export function removeMember(
+  tenantId: string,
+  userId: string,
+): Promise<{ success: boolean }> {
+  return request<{ success: boolean }>(`/tenants/${tenantId}/members/${userId}`, {
+    method: 'DELETE',
+  });
+}
+
+/** GET /notifications?limit= */
+export function getNotifications(limit?: number): Promise<Notification[]> {
+  const suffix = limit !== undefined ? `?limit=${limit}` : '';
+  return request<Notification[]>(`/notifications${suffix}`);
+}
+
+/** GET /audit-logs?limit= */
+export function getAuditLogs(limit?: number): Promise<AuditLog[]> {
+  const suffix = limit !== undefined ? `?limit=${limit}` : '';
+  return request<AuditLog[]>(`/audit-logs${suffix}`);
+}
+
+/* ------------------------------------------------------------ reports */
+
+export interface ProfitLossRow {
+  accountCode: string;
+  accountName: string;
+  type: string;
+  /** Decimal string amount. */
+  amount: string;
+  amountMinor?: string;
+}
+
+export interface ProfitLossReport {
+  from: string;
+  to: string;
+  currency: string;
+  rows: ProfitLossRow[];
+  totalIncome: string;
+  totalExpenses: string;
+  netProfit: string;
+  totalIncomeMinor?: string;
+  totalExpensesMinor?: string;
+  netProfitMinor?: string;
+}
+
+/** GET /accounting/reports/profit-loss?from=&to= */
+export function getProfitLoss(from: string, to: string): Promise<ProfitLossReport> {
+  const params = new URLSearchParams({ from, to });
+  return request<ProfitLossReport>(`/accounting/reports/profit-loss?${params.toString()}`);
+}
+
+export interface BalanceSheetRow {
+  accountCode: string;
+  accountName: string;
+  /** Decimal string amount. */
+  amount: string;
+  amountMinor?: string;
+}
+
+export interface BalanceSheetReport {
+  asOf: string;
+  currency: string;
+  sections: {
+    assets: BalanceSheetRow[];
+    liabilities: BalanceSheetRow[];
+    equity: BalanceSheetRow[];
+  };
+  totalAssets: string;
+  totalLiabilities: string;
+  totalEquity: string;
+  balanced: boolean;
+  totalAssetsMinor?: string;
+  totalLiabilitiesMinor?: string;
+  totalEquityMinor?: string;
+}
+
+/** GET /accounting/reports/balance-sheet?asOf= */
+export function getBalanceSheet(asOf: string): Promise<BalanceSheetReport> {
+  const params = new URLSearchParams({ asOf });
+  return request<BalanceSheetReport>(`/accounting/reports/balance-sheet?${params.toString()}`);
+}
+
+export interface GeneralLedgerRow {
+  journalNumber: string | null;
+  postingDate: string;
+  memo: string;
+  accountCode: string;
+  accountName: string;
+  description: string;
+  /** Decimal string amounts. */
+  debit: string;
+  credit: string;
+  runningBalance: string;
+  journalId?: string;
+  debitMinor?: string;
+  creditMinor?: string;
+  runningBalanceMinor?: string;
+}
+
+export interface GeneralLedgerReport {
+  currency: string;
+  rows: GeneralLedgerRow[];
+}
+
+export interface GeneralLedgerParams {
+  accountCode?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+}
+
+/** GET /accounting/reports/general-ledger?accountCode=&from=&to=&limit= */
+export function getGeneralLedger(params: GeneralLedgerParams = {}): Promise<GeneralLedgerReport> {
+  const search = new URLSearchParams();
+  if (params.accountCode) search.set('accountCode', params.accountCode);
+  if (params.from) search.set('from', params.from);
+  if (params.to) search.set('to', params.to);
+  if (params.limit !== undefined) search.set('limit', String(params.limit));
+  const suffix = search.toString();
+  return request<GeneralLedgerReport>(
+    `/accounting/reports/general-ledger${suffix ? `?${suffix}` : ''}`,
+  );
+}
+
+export interface AgingBuckets {
+  current: string;
+  d1_30: string;
+  d31_60: string;
+  d61_90: string;
+  over90: string;
+}
+
+export interface AgingReport {
+  asOf: string;
+  currencies: Record<string, AgingBuckets>;
+}
+
+/** GET /payments/reports/ar-aging?asOf= */
+export function getArAging(asOf?: string): Promise<AgingReport> {
+  const suffix = asOf ? `?asOf=${encodeURIComponent(asOf)}` : '';
+  return request<AgingReport>(`/payments/reports/ar-aging${suffix}`);
+}
+
+/** GET /payments/reports/ap-aging?asOf= */
+export function getApAging(asOf?: string): Promise<AgingReport> {
+  const suffix = asOf ? `?asOf=${encodeURIComponent(asOf)}` : '';
+  return request<AgingReport>(`/payments/reports/ap-aging${suffix}`);
+}
+
+export interface InventoryValuationRow {
+  sku: string;
+  name: string;
+  quantity: string;
+  /** Integer minor units as a string. */
+  avgCostMinor: string;
+  /** Integer minor units as a string. */
+  valueMinor: string;
+  itemId?: string;
+  uom?: string;
+}
+
+export interface InventoryValuationReport {
+  currency: string;
+  rows: InventoryValuationRow[];
+  /** Decimal string total. */
+  total: string;
+  totalMinor?: string;
+}
+
+/** GET /inventory/valuation */
+export function getInventoryValuation(): Promise<InventoryValuationReport> {
+  return request<InventoryValuationReport>('/inventory/valuation');
+}
+
+export interface TaxReportRow {
+  taxRatePercent: string;
+  /** Summed tax in integer minor units, as a string. */
+  taxMinor: string;
+  /** Decimal string tax total for this rate. */
+  taxTotal: string;
+  lineCount: number;
+  /** Per-rate currency when the backend groups by rate (not always present). */
+  currency?: string;
+}
+
+export interface TaxReport {
+  from: string;
+  to: string;
+  /** Report currency when the backend returns a single one (per-row currency otherwise). */
+  currency?: string;
+  rows: TaxReportRow[];
+}
+
+/** GET /sales/tax-report?from=&to= */
+export function getTaxReport(from: string, to: string): Promise<TaxReport> {
+  const params = new URLSearchParams({ from, to });
+  return request<TaxReport>(`/sales/tax-report?${params.toString()}`);
+}
+
+/* ------------------------------------------------------------- banking */
+
+export interface BankAccount {
+  id: string;
+  code: string;
+  name: string;
+  glAccountId: string;
+  currency: string;
+  /** Integer minor units as a string. */
+  openingBalanceMinor: string;
+}
+
+export interface CreateBankAccountInput {
+  code: string;
+  name: string;
+  glAccountCode?: string;
+  currency?: string;
+  /** Signed decimal string, e.g. "1000.00". */
+  openingBalance?: string;
+}
+
+/** GET /banking/accounts */
+export function getBankAccounts(): Promise<BankAccount[]> {
+  return request<BankAccount[]>('/banking/accounts');
+}
+
+/** POST /banking/accounts */
+export function createBankAccount(input: CreateBankAccountInput): Promise<BankAccount> {
+  return request<BankAccount>('/banking/accounts', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export interface StatementLine {
+  id: string;
+  txnDate: string;
+  description: string;
+  /** Signed integer minor units as a string. */
+  amountMinor: string;
+  reference: string | null;
+  matchedPaymentId: string | null;
+  matchedJournalId: string | null;
+  bankAccountId?: string;
+}
+
+export interface ImportStatementResult {
+  imported: number;
+  lines?: StatementLine[];
+}
+
+/** POST /banking/accounts/:id/import { csv } */
+export function importStatement(accountId: string, csv: string): Promise<ImportStatementResult> {
+  return request<ImportStatementResult>(`/banking/accounts/${accountId}/import`, {
+    method: 'POST',
+    body: JSON.stringify({ csv }),
+  });
+}
+
+/** GET /banking/accounts/:id/statement-lines?unmatchedOnly= */
+export function getStatementLines(
+  accountId: string,
+  unmatchedOnly?: boolean,
+): Promise<StatementLine[]> {
+  const suffix = unmatchedOnly ? '?unmatchedOnly=true' : '';
+  return request<StatementLine[]>(`/banking/accounts/${accountId}/statement-lines${suffix}`);
+}
+
+export interface MatchStatementLineInput {
+  paymentId?: string;
+  journalId?: string;
+}
+
+/** POST /banking/statement-lines/:id/match { paymentId } | { journalId } */
+export function matchStatementLine(
+  id: string,
+  input: MatchStatementLineInput,
+): Promise<StatementLine> {
+  return request<StatementLine>(`/banking/statement-lines/${id}/match`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** POST /banking/statement-lines/:id/unmatch {} */
+export function unmatchStatementLine(id: string): Promise<StatementLine> {
+  return request<StatementLine>(`/banking/statement-lines/${id}/unmatch`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+/* --------------------------------------------------------------- assets */
+
+export interface Asset {
+  id: string;
+  code: string;
+  name: string;
+  /** Integer minor units as a string. */
+  costMinor: string;
+  /** Integer minor units as a string. */
+  salvageMinor: string;
+  /** Integer minor units as a string. */
+  depreciatedMinor: string;
+  usefulLifeMonths: number;
+  acquisitionDate: string;
+  status: string;
+  currency: string;
+  bookValueMinor?: string;
+  bookValue?: string;
+}
+
+export interface CreateAssetInput {
+  code: string;
+  name: string;
+  /** Integer minor units as a string. */
+  costMinor: string;
+  usefulLifeMonths: number;
+  acquisitionDate: string;
+  salvageMinor?: string;
+  assetAccountCode?: string;
+  accumulatedAccountCode?: string;
+  depreciationAccountCode?: string;
+  capitalize?: {
+    creditAccountCode: string;
+    postingDate?: string;
+  };
+}
+
+/** GET /assets */
+export function getAssets(): Promise<Asset[]> {
+  return request<Asset[]>('/assets');
+}
+
+/** POST /assets */
+export function createAsset(input: CreateAssetInput): Promise<Asset> {
+  return request<Asset>('/assets', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** POST /assets/:id/depreciate { postingDate } */
+export function depreciateAsset(id: string, postingDate: string): Promise<Asset> {
+  return request<Asset>(`/assets/${id}/depreciate`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({ postingDate }),
+  });
+}
+
+/** POST /assets/:id/dispose {} */
+export function disposeAsset(id: string): Promise<Asset> {
+  return request<Asset>(`/assets/${id}/dispose`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({}),
+  });
+}
+
+/* ------------------------------------------------------------ tax codes */
+
+export interface TaxCode {
+  id: string;
+  code: string;
+  name: string;
+  ratePercent: string;
+  salesAccountId: string | null;
+  isActive: boolean;
+}
+
+export interface CreateTaxCodeInput {
+  code: string;
+  name: string;
+  ratePercent: string;
+  salesAccountCode?: string;
+}
+
+/** GET /accounting/tax-codes */
+export function getTaxCodes(): Promise<TaxCode[]> {
+  return request<TaxCode[]>('/accounting/tax-codes');
+}
+
+/** POST /accounting/tax-codes */
+export function createTaxCode(input: CreateTaxCodeInput): Promise<TaxCode> {
+  return request<TaxCode>('/accounting/tax-codes', {
     method: 'POST',
     body: JSON.stringify(input),
   });
