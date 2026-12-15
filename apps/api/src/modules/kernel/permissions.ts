@@ -25,6 +25,15 @@ export const PERMISSIONS = {
   hrPayrollPrepare: "hr.payroll.prepare",
   platformAuditRead: "platform.audit.read",
   platformNotificationRead: "platform.notification.read",
+  bankingAccountManage: "banking.account.manage",
+  bankingStatementImport: "banking.statement.import",
+  bankingStatementMatch: "banking.statement.match",
+  bankingRead: "banking.read",
+  assetsAssetManage: "assets.asset.manage",
+  assetsAssetRead: "assets.asset.read",
+  mfgBomManage: "mfg.bom.manage",
+  mfgWorkorderManage: "mfg.workorder.manage",
+  mfgWorkorderRead: "mfg.workorder.read",
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -51,6 +60,15 @@ export const ROLE_PERMISSIONS: Record<TenantRole, Permission[]> = {
     PERMISSIONS.paymentsPaymentRead,
     PERMISSIONS.platformAuditRead,
     PERMISSIONS.platformNotificationRead,
+    PERMISSIONS.bankingAccountManage,
+    PERMISSIONS.bankingStatementImport,
+    PERMISSIONS.bankingStatementMatch,
+    PERMISSIONS.bankingRead,
+    PERMISSIONS.assetsAssetManage,
+    PERMISSIONS.assetsAssetRead,
+    PERMISSIONS.mfgBomManage,
+    PERMISSIONS.mfgWorkorderManage,
+    PERMISSIONS.mfgWorkorderRead,
   ],
   hr: [
     PERMISSIONS.hrEmployeeRead,
@@ -69,6 +87,8 @@ export const ROLE_PERMISSIONS: Record<TenantRole, Permission[]> = {
     PERMISSIONS.paymentsPaymentCreate,
     PERMISSIONS.paymentsPaymentRead,
     PERMISSIONS.platformNotificationRead,
+    PERMISSIONS.mfgWorkorderRead,
+    PERMISSIONS.assetsAssetRead,
   ],
   viewer: [
     PERMISSIONS.accountingReportRead,

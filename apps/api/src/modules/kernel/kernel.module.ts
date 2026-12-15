@@ -6,6 +6,7 @@ import { OutboxService } from "./outbox.service.js";
 import { NumberingService } from "./numbering.service.js";
 import { LoginRateLimiter } from "./rate-limit.service.js";
 import { KernelController } from "./kernel.controller.js";
+import { TenantsController } from "./tenants.controller.js";
 import { AllExceptionsFilter } from "./error.filter.js";
 import { AuthGuard, IdempotencyRequiredGuard, PermissionGuard } from "./guards.js";
 import { IdempotencyInterceptor } from "./idempotency.interceptor.js";
@@ -13,7 +14,7 @@ import { BigIntInterceptor } from "./bigint.interceptor.js";
 
 @Global()
 @Module({
-  controllers: [KernelController],
+  controllers: [KernelController, TenantsController],
   providers: [
     AuthService,
     AuditService,
