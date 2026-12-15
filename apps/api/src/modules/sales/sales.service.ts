@@ -11,7 +11,7 @@ import {
   type DbLike,
   type Tx,
 } from "@erp/db";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { AccountingService } from "../accounting/accounting.service.js";
 import { AuditService } from "../kernel/audit.service.js";
 import { NumberingService } from "../kernel/numbering.service.js";
@@ -335,14 +335,63 @@ export class SalesService {
     });
   }
 
+  /** Public lookup for the payments module (same tx). */
+  async getInvoiceInTx(tx: Tx, tenantId: string, invoiceId: string) {
+    const [row] = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.tenantId, tenantId), eq(invoices.id, invoiceId)));
+    if (!row) throw new DomainError("NOT_FOUND", `Invoice ${invoiceId} not found`);
+    return row;
+  }
+
+  /** Open (posted / partially paid) invoices for the payments module (same tx). */
+  async listOpenInvoicesInTx(tx: Tx, tenantId: string) {
+    return tx
+      .select()
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.tenantId, tenantId),
+          inArray(invoices.status, ["posted", "partially_paid"]),
+        ),
+      )
+      .orderBy(invoices.dueDate, invoices.createdAt);
+  }
+
+  /**
+   * Set invoice settlement status from the payments module's settled total.
+   * settled == 0 -> posted, 0 < settled < total -> partially_paid, == total -> paid.
+   * Void/draft invoices are left untouched.
+   */
+  async setInvoiceSettlementInTx(tx: Tx, tenantId: string, invoiceId: string, settledMinor: bigint) {
+    const invoice = await this.getInvoiceInTx(tx, tenantId, invoiceId);
+    if (invoice.status === "void" || invoice.status === "draft") return invoice;
+    const status =
+      settledMinor <= 0n ? "posted" : settledMinor < invoice.totalMinor ? "partially_paid" : "paid";
+    const [updated] = await tx
+      .update(invoices)
+      .set({ status })
+      .where(eq(invoices.id, invoiceId))
+      .returning();
+    return updated ?? invoice;
+  }
+
   /** AR aging over posted (unsettled) invoices. Buckets by days past due date. */
   async arAging(tenantId: string, asOfIso?: string) {
     const asOf = asOfIso ?? today();
     return withTenant(this.db, tenantId, async (tx) => {
+      // Gross amounts (settled portions are owned by the payments module);
+      // remaining-balance aging arrives with payment allocation reporting.
       const rows = await tx
         .select()
         .from(invoices)
-        .where(and(eq(invoices.tenantId, tenantId), eq(invoices.status, "posted")));
+        .where(
+          and(
+            eq(invoices.tenantId, tenantId),
+            inArray(invoices.status, ["posted", "partially_paid"]),
+          ),
+        );
       const buckets: Record<string, bigint> = {
         current: 0n, d1_30: 0n, d31_60: 0n, d61_90: 0n, over90: 0n,
       };
