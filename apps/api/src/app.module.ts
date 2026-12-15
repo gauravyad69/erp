@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { AccountingModule } from "./modules/accounting/accounting.module.js";
+import { HrModule } from "./modules/hr/hr.module.js";
 import { InventoryModule } from "./modules/inventory/inventory.module.js";
 import { DatabaseModule } from "./modules/kernel/database.module.js";
 import { KernelModule } from "./modules/kernel/kernel.module.js";
@@ -17,6 +18,7 @@ import { SalesModule } from "./modules/sales/sales.module.js";
     SalesModule,
     PurchasingModule,
     PaymentsModule,
+    HrModule,
     PlatformModule,
   ],
 })
