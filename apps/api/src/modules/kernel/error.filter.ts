@@ -63,7 +63,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
         status === 404 ? "NOT_FOUND" :
         status === 409 ? "CONFLICT" :
         status === 400 ? "VALIDATION_FAILED" :
-        status === 422 ? "UNPROCESSABLE" : "HTTP_ERROR";
+        status === 422 ? "UNPROCESSABLE" :
+        status === 429 ? "RATE_LIMITED" : "HTTP_ERROR";
     } else {
       this.logger.error(exception instanceof Error ? exception.stack : String(exception));
     }

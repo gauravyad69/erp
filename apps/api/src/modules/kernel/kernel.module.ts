@@ -4,6 +4,7 @@ import { AuthService } from "./auth.service.js";
 import { AuditService } from "./audit.service.js";
 import { OutboxService } from "./outbox.service.js";
 import { NumberingService } from "./numbering.service.js";
+import { LoginRateLimiter } from "./rate-limit.service.js";
 import { KernelController } from "./kernel.controller.js";
 import { AllExceptionsFilter } from "./error.filter.js";
 import { AuthGuard, IdempotencyRequiredGuard, PermissionGuard } from "./guards.js";
@@ -18,6 +19,7 @@ import { BigIntInterceptor } from "./bigint.interceptor.js";
     AuditService,
     OutboxService,
     NumberingService,
+    LoginRateLimiter,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_GUARD, useClass: PermissionGuard },
     { provide: APP_GUARD, useClass: IdempotencyRequiredGuard },
@@ -25,6 +27,6 @@ import { BigIntInterceptor } from "./bigint.interceptor.js";
     { provide: APP_INTERCEPTOR, useClass: BigIntInterceptor },
     { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },
   ],
-  exports: [AuthService, AuditService, OutboxService, NumberingService],
+  exports: [AuthService, AuditService, OutboxService, NumberingService, LoginRateLimiter],
 })
 export class KernelModule {}

@@ -21,13 +21,15 @@ export const PERMISSIONS = {
   paymentsPaymentVoid: "payments.payment.void",
   paymentsPaymentRead: "payments.payment.read",
   hrEmployeeRead: "hr.employee.read",
+  hrEmployeeManage: "hr.employee.manage",
   hrPayrollPrepare: "hr.payroll.prepare",
   platformAuditRead: "platform.audit.read",
+  platformNotificationRead: "platform.notification.read",
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
 
-export type TenantRole = "owner" | "admin" | "accountant" | "sales" | "viewer";
+export type TenantRole = "owner" | "admin" | "accountant" | "sales" | "hr" | "viewer";
 
 const ALL: Permission[] = Object.values(PERMISSIONS);
 
@@ -48,6 +50,14 @@ export const ROLE_PERMISSIONS: Record<TenantRole, Permission[]> = {
     PERMISSIONS.paymentsPaymentVoid,
     PERMISSIONS.paymentsPaymentRead,
     PERMISSIONS.platformAuditRead,
+    PERMISSIONS.platformNotificationRead,
+  ],
+  hr: [
+    PERMISSIONS.hrEmployeeRead,
+    PERMISSIONS.hrEmployeeManage,
+    PERMISSIONS.hrPayrollPrepare,
+    PERMISSIONS.paymentsPaymentRead,
+    PERMISSIONS.platformNotificationRead,
   ],
   sales: [
     PERMISSIONS.salesInvoiceCreate,
@@ -58,12 +68,14 @@ export const ROLE_PERMISSIONS: Record<TenantRole, Permission[]> = {
     PERMISSIONS.purchasingBillCreate,
     PERMISSIONS.paymentsPaymentCreate,
     PERMISSIONS.paymentsPaymentRead,
+    PERMISSIONS.platformNotificationRead,
   ],
   viewer: [
     PERMISSIONS.accountingReportRead,
     PERMISSIONS.salesInvoiceRead,
     PERMISSIONS.inventoryRead,
     PERMISSIONS.paymentsPaymentRead,
+    PERMISSIONS.hrEmployeeRead, // ABAC-scoped to own employee record in HrService
   ],
 };
 

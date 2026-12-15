@@ -1,10 +1,12 @@
-import { Body, Controller, Get, Post, Query } from "@nestjs/common";
+import { Body, Controller, Get, Post, Query, Req } from "@nestjs/common";
+import type { Request } from "express";
 import { Inject } from "@nestjs/common";
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import { IsEmail, IsString } from "class-validator";
 import { desc, eq } from "drizzle-orm";
 import { auditLogs, tenants, withTenant, type DbLike } from "@erp/db";
 import { AuthService, type LoginResult } from "./auth.service.js";
+import { LoginRateLimiter } from "./rate-limit.service.js";
 import { CurrentPrincipal, Public, RequirePermission } from "./decorators.js";
 import { PERMISSIONS } from "./permissions.js";
 import { DRIZZLE_DB, type Principal } from "./types.js";
@@ -17,19 +19,43 @@ export class LoginDto {
   password!: string;
 }
 
+export class RefreshTokenDto {
+  @IsString()
+  refreshToken!: string;
+}
+
 @ApiTags("kernel")
 @Controller()
 export class KernelController {
   constructor(
     private readonly auth: AuthService,
     @Inject(DRIZZLE_DB) private readonly db: DbLike,
+    private readonly loginLimiter: LoginRateLimiter,
   ) {}
 
   @Public()
   @Post("auth/login")
-  @ApiOperation({ summary: "Log in with email + password" })
-  async login(@Body() dto: LoginDto): Promise<LoginResult> {
+  @ApiOperation({ summary: "Log in with email + password (rate-limited: 5/min per IP+email)" })
+  async login(@Req() req: Request, @Body() dto: LoginDto): Promise<LoginResult> {
+    const key = `${req.ip ?? "unknown"}:${dto.email.toLowerCase()}`;
+    this.loginLimiter.assertAllowed(key);
+    this.loginLimiter.record(key);
     return this.auth.login(dto.email, dto.password);
+  }
+
+  @Public()
+  @Post("auth/refresh")
+  @ApiOperation({ summary: "Rotate a refresh token for a new access + refresh token pair" })
+  async refresh(@Body() dto: RefreshTokenDto): Promise<LoginResult> {
+    return this.auth.refresh(dto.refreshToken);
+  }
+
+  @Public()
+  @Post("auth/logout")
+  @ApiOperation({ summary: "Revoke a refresh token (idempotent)" })
+  async logout(@Body() dto: RefreshTokenDto): Promise<{ success: true }> {
+    await this.auth.logout(dto.refreshToken);
+    return { success: true };
   }
 
   @Get("tenants/me")
