@@ -9,7 +9,7 @@ import {
   type DbLike,
   type Tx,
 } from "@erp/db";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { AccountingService } from "../accounting/accounting.service.js";
 import { AuditService } from "../kernel/audit.service.js";
 import { NumberingService } from "../kernel/numbering.service.js";
@@ -162,6 +162,44 @@ export class PurchasingService {
         journalEntryId: journal.id,
       };
     });
+  }
+
+  /** Public lookup for the payments module (same tx). */
+  async getBillInTx(tx: Tx, tenantId: string, billId: string) {
+    const [row] = await tx
+      .select()
+      .from(purchaseBills)
+      .where(and(eq(purchaseBills.tenantId, tenantId), eq(purchaseBills.id, billId)));
+    if (!row) throw new DomainError("NOT_FOUND", `Purchase bill ${billId} not found`);
+    return row;
+  }
+
+  /** Open (posted / partially paid) bills for the payments module (same tx). */
+  async listOpenBillsInTx(tx: Tx, tenantId: string) {
+    return tx
+      .select()
+      .from(purchaseBills)
+      .where(
+        and(
+          eq(purchaseBills.tenantId, tenantId),
+          inArray(purchaseBills.status, ["posted", "partially_paid"]),
+        ),
+      )
+      .orderBy(purchaseBills.dueDate, purchaseBills.createdAt);
+  }
+
+  /** Set bill settlement status from the payments module's settled total. */
+  async setBillSettlementInTx(tx: Tx, tenantId: string, billId: string, settledMinor: bigint) {
+    const bill = await this.getBillInTx(tx, tenantId, billId);
+    if (bill.status === "void" || bill.status === "draft") return bill;
+    const status =
+      settledMinor <= 0n ? "posted" : settledMinor < bill.totalMinor ? "partially_paid" : "paid";
+    const [updated] = await tx
+      .update(purchaseBills)
+      .set({ status })
+      .where(eq(purchaseBills.id, billId))
+      .returning();
+    return updated ?? bill;
   }
 
   async listBills(tenantId: string, limit = 50) {
