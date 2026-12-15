@@ -45,8 +45,13 @@ Web dev server: `pnpm dev:web`. Full check: `pnpm verify`
 | `sales`      | Customers, sales invoices (+ COGS on item lines, tax); emits `sales.invoice.issued.v1` |
 | `purchasing` | Suppliers, purchase orders/bills                                     |
 | `payments`   | Receipts/supplier payments allocated to invoices/bills; settlement   |
-| `hr`         | Employees (ABAC-scoped reads) and payroll inputs (prepared only, no GL posting in v1) |
+| `hr`         | Employees (ABAC-scoped reads), payroll inputs + GL posting, payslips  |
+| `banking`    | Bank accounts, CSV statement import, manual reconciliation matching  |
+| `assets`     | Fixed assets register, straight-line depreciation                    |
+| `mfg`        | BOMs and work orders (consume components, produce finished stock)    |
 | `platform`   | Outbox relay/consumers, notifications, jobs, configuration, health   |
+
+Mobile app: `apps/mobile` (Flutter, Riverpod/go_router/dio/secure storage) — login with silent refresh, dashboard, invoices, payments, journals, notifications against the same API. See `apps/mobile/README.md`.
 
 `packages/core` holds shared primitives (`Money`, errors). `packages/db`
 holds the Drizzle schema, migrations, and seed (@erp/db).
