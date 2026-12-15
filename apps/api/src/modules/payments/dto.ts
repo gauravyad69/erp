@@ -65,6 +65,12 @@ export class CreatePaymentDto {
   @Matches(/^[A-Za-z]{3}$/)
   currency?: string;
 
+  @ApiProperty({ required: false, description: "FX rate (base per 1 unit of currency) when currency != tenant base currency" })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+(\.\d{1,8})?$/, { message: "fxRate must be a positive decimal string" })
+  fxRate?: string;
+
   @ApiProperty({ required: false, default: "1010", description: "Cash/bank account code the money moves through" })
   @IsOptional()
   @IsString()
