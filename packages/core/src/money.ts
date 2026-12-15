@@ -104,6 +104,24 @@ export class Money {
   }
 }
 
+/** Decimal string -> scaled bigint (default scale 10^4, matching numeric(19,4) quantities). Truncates beyond scale. */
+export function parseDecimalScaled(value: string, scale = 4): bigint {
+  const m = new RegExp(`^(-?)(\\d+)(?:\\.(\\d+))?$`).exec(value.trim());
+  if (!m) throw new Error(`Invalid decimal: ${value}`);
+  const frac = (m[3] ?? "").padEnd(scale, "0").slice(0, scale);
+  const scaled = BigInt(m[2] ?? "0") * 10n ** BigInt(scale) + BigInt(frac || "0");
+  return m[1] === "-" ? -scaled : scaled;
+}
+
+/** Scaled bigint -> canonical decimal string with exactly `scale` fractional digits (trimmed not applied). */
+export function formatScaled(scaled: bigint, scale = 4): string {
+  const neg = scaled < 0n;
+  const abs = neg ? -scaled : scaled;
+  const digits = abs.toString().padStart(scale + 1, "0");
+  if (scale === 0) return (neg ? "-" : "") + digits;
+  return `${neg ? "-" : ""}${digits.slice(0, digits.length - scale)}.${digits.slice(digits.length - scale)}`;
+}
+
 /** Line total: quantity (decimal string, may be fractional) * unit price. Rounds half-up to minor units. */
 export function mulDecimalByMoney(quantity: string, unitPrice: Money): Money {
   const m = /^(\d+)(?:\.(\d+))?$/.exec(quantity.trim());
