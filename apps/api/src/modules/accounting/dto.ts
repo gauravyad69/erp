@@ -87,6 +87,33 @@ export class CreateJournalDto {
   lines!: JournalLineDto[];
 }
 
+export class CreateTaxCodeDto {
+  @ApiProperty({ example: "VAT10" })
+  @IsString()
+  @MaxLength(32)
+  code!: string;
+
+  @ApiProperty({ example: "Standard VAT" })
+  @IsString()
+  @MaxLength(200)
+  name!: string;
+
+  @ApiProperty({ example: "10", description: "Rate percent decimal string" })
+  @IsString()
+  @Matches(/^\d+(\.\d{1,4})?$/)
+  ratePercent!: string;
+
+  @ApiProperty({ required: false, description: "Sales tax GL account code (default resolved as 2100 Tax Payable)" })
+  @IsOptional()
+  @IsString()
+  salesAccountCode?: string;
+}
+
+export class UpdateTaxCodeDto {
+  @IsBoolean()
+  isActive!: boolean;
+}
+
 export class ReverseJournalDto {
   @ApiProperty({ required: false, description: "Defaults to today; must fall in an open period" })
   @IsOptional()

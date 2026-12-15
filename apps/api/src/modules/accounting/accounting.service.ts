@@ -6,6 +6,7 @@ import {
   fiscalPeriods,
   journalEntries,
   journalLines,
+  taxCodes,
   tenants,
   withTenant,
   type DbLike,
@@ -554,7 +555,290 @@ export class AccountingService {
     });
   }
 
+  /* ------------------------------------------------ tax codes */
+  async createTaxCode(
+    tenantId: string,
+    actorUserId: string,
+    dto: { code: string; name: string; ratePercent: string; salesAccountCode?: string },
+  ) {
+    return withTenant(this.db, tenantId, async (tx) => {
+      const salesAccountId = dto.salesAccountCode
+        ? (await this.getAccountByCodeInTx(tx, tenantId, dto.salesAccountCode)).id
+        : null;
+      const [row] = await tx
+        .insert(taxCodes)
+        .values({ tenantId, code: dto.code, name: dto.name, ratePercent: dto.ratePercent, salesAccountId })
+        .returning()
+        .catch(() => {
+          throw new DomainError("CONFLICT", `Tax code ${dto.code} already exists`);
+        });
+      await this.audit.record(tx, {
+        tenantId,
+        actorUserId,
+        action: "accounting.tax_code.created",
+        entityType: "tax_code",
+        entityId: row?.id ?? dto.code,
+        after: { code: dto.code, ratePercent: dto.ratePercent },
+      });
+      return row;
+    });
+  }
+
+  async listTaxCodes(tenantId: string) {
+    return withTenant(this.db, tenantId, async (tx) =>
+      tx.select().from(taxCodes).where(eq(taxCodes.tenantId, tenantId)).orderBy(taxCodes.code),
+    );
+  }
+
+  async setTaxCodeActive(tenantId: string, actorUserId: string, taxCodeId: string, isActive: boolean) {
+    return withTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
+        .update(taxCodes)
+        .set({ isActive })
+        .where(and(eq(taxCodes.tenantId, tenantId), eq(taxCodes.id, taxCodeId)))
+        .returning();
+      if (!row) throw new DomainError("NOT_FOUND", `Tax code ${taxCodeId} not found`);
+      await this.audit.record(tx, {
+        tenantId,
+        actorUserId,
+        action: isActive ? "accounting.tax_code.activated" : "accounting.tax_code.deactivated",
+        entityType: "tax_code",
+        entityId: taxCodeId,
+        after: { isActive },
+      });
+      return row;
+    });
+  }
+
+  /** Public lookup for the sales module (same tx). */
+  async getTaxCodeInTx(tx: Tx, tenantId: string, taxCodeId: string) {
+    const [row] = await tx
+      .select()
+      .from(taxCodes)
+      .where(and(eq(taxCodes.tenantId, tenantId), eq(taxCodes.id, taxCodeId)));
+    if (!row) throw new DomainError("NOT_FOUND", `Tax code ${taxCodeId} not found`);
+    return row;
+  }
+
   /* ------------------------------------------------ reports */
+  private assertDate(value: string, field: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      throw new DomainError("VALIDATION", `${field} must be YYYY-MM-DD`);
+    }
+  }
+
+  private reportingSum(column: "debit" | "credit") {
+    return column === "debit"
+      ? sql<string | null>`sum(case when ${journalLines.fxRate} is not null then ${journalLines.debitReportingMinor} else ${journalLines.debitMinor} end)`
+      : sql<string | null>`sum(case when ${journalLines.fxRate} is not null then ${journalLines.creditReportingMinor} else ${journalLines.creditMinor} end)`;
+  }
+
+  private async accountSums(
+    tx: Tx,
+    tenantId: string,
+    filter: { from?: string; to?: string; asOf?: string },
+  ) {
+    const journalConds: unknown[] = [sql`je.status in ('posted','reversed')`];
+    if (filter.from) journalConds.push(sql`je.posting_date >= ${filter.from}`);
+    if (filter.to) journalConds.push(sql`je.posting_date <= ${filter.to}`);
+    if (filter.asOf) journalConds.push(sql`je.posting_date <= ${filter.asOf}`);
+    return tx
+      .select({
+        code: accounts.code,
+        name: accounts.name,
+        type: accounts.type,
+        debitMinor: this.reportingSum("debit"),
+        creditMinor: this.reportingSum("credit"),
+      })
+      .from(accounts)
+      .leftJoin(
+        journalLines,
+        and(
+          eq(journalLines.accountId, accounts.id),
+          sql`exists (select 1 from ${journalEntries} je where je.id = ${journalLines.journalId} and ${sql.join(journalConds.map((c) => c as never), sql` and `)})`,
+        ),
+      )
+      .where(eq(accounts.tenantId, tenantId))
+      .groupBy(accounts.id, accounts.code, accounts.name, accounts.type)
+      .orderBy(accounts.code);
+  }
+
+  async profitAndLoss(tenantId: string, from: string, to: string) {
+    this.assertDate(from, "from");
+    this.assertDate(to, "to");
+    return withTenant(this.db, tenantId, async (tx) => {
+      const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
+      const currency = tenant?.baseCurrency ?? "USD";
+      const rows = await this.accountSums(tx, tenantId, { from, to });
+      let totalIncome = 0n;
+      let totalExpenses = 0n;
+      const out = rows
+        .filter((r) => r.type === "income" || r.type === "expense")
+        .map((r) => {
+          const debit = BigInt(r.debitMinor ?? "0");
+          const credit = BigInt(r.creditMinor ?? "0");
+          const net = r.type === "income" ? credit - debit : debit - credit;
+          if (r.type === "income") totalIncome += net;
+          else totalExpenses += net;
+          return {
+            accountCode: r.code,
+            accountName: r.name,
+            type: r.type,
+            amountMinor: net.toString(),
+            amount: Money.ofMinor(net, currency).toDecimalString(),
+          };
+        })
+        .filter((r) => r.amountMinor !== "0");
+      const netProfit = totalIncome - totalExpenses;
+      return {
+        from,
+        to,
+        currency,
+        rows: out,
+        totalIncomeMinor: totalIncome.toString(),
+        totalIncome: Money.ofMinor(totalIncome, currency).toDecimalString(),
+        totalExpensesMinor: totalExpenses.toString(),
+        totalExpenses: Money.ofMinor(totalExpenses, currency).toDecimalString(),
+        netProfitMinor: netProfit.toString(),
+        netProfit: Money.ofMinor(netProfit, currency).toDecimalString(),
+      };
+    });
+  }
+
+  async balanceSheet(tenantId: string, asOf: string) {
+    this.assertDate(asOf, "asOf");
+    return withTenant(this.db, tenantId, async (tx) => {
+      const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
+      const currency = tenant?.baseCurrency ?? "USD";
+      const rows = await this.accountSums(tx, tenantId, { asOf });
+      let assets = 0n;
+      let liabilities = 0n;
+      let equity = 0n;
+      let incomeNet = 0n;
+      let expenseNet = 0n;
+      type SectionEntry = { accountCode: string; accountName: string; amountMinor: string; amount: string };
+      const assetRows: SectionEntry[] = [];
+      const liabilityRows: SectionEntry[] = [];
+      const equityRows: SectionEntry[] = [];
+      for (const r of rows) {
+        const debit = BigInt(r.debitMinor ?? "0");
+        const credit = BigInt(r.creditMinor ?? "0");
+        let net = 0n;
+        if (r.type === "asset") net = debit - credit;
+        else if (r.type === "income") {
+          incomeNet += credit - debit;
+          continue;
+        } else if (r.type === "expense") {
+          expenseNet += debit - credit;
+          continue;
+        } else net = credit - debit;
+        if (net === 0n) continue;
+        const entry = {
+          accountCode: r.code,
+          accountName: r.name,
+          amountMinor: net.toString(),
+          amount: Money.ofMinor(net, currency).toDecimalString(),
+        };
+        if (r.type === "asset") {
+          assetRows.push(entry);
+          assets += net;
+        } else if (r.type === "liability") {
+          liabilityRows.push(entry);
+          liabilities += net;
+        } else {
+          equityRows.push(entry);
+          equity += net;
+        }
+      }
+      const earnings = incomeNet - expenseNet;
+      if (earnings !== 0n) {
+        equityRows.push({
+          accountCode: "CURRENT-EARNINGS",
+          accountName: "Current period earnings",
+          amountMinor: earnings.toString(),
+          amount: Money.ofMinor(earnings, currency).toDecimalString(),
+        });
+        equity += earnings;
+      }
+      return {
+        asOf,
+        currency,
+        sections: { assets: assetRows, liabilities: liabilityRows, equity: equityRows },
+        totalAssetsMinor: assets.toString(),
+        totalAssets: Money.ofMinor(assets, currency).toDecimalString(),
+        totalLiabilitiesMinor: liabilities.toString(),
+        totalLiabilities: Money.ofMinor(liabilities, currency).toDecimalString(),
+        totalEquityMinor: equity.toString(),
+        totalEquity: Money.ofMinor(equity, currency).toDecimalString(),
+        balanced: assets === liabilities + equity,
+      };
+    });
+  }
+
+  async generalLedger(
+    tenantId: string,
+    opts: { accountCode?: string; from?: string; to?: string; limit?: number },
+  ) {
+    if (opts.from) this.assertDate(opts.from, "from");
+    if (opts.to) this.assertDate(opts.to, "to");
+    return withTenant(this.db, tenantId, async (tx) => {
+      const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
+      const currency = tenant?.baseCurrency ?? "USD";
+      const conds: unknown[] = [
+        eq(journalEntries.tenantId, tenantId),
+        sql`${journalEntries.status} in ('posted','reversed')`,
+      ];
+      if (opts.accountCode) conds.push(eq(accounts.code, opts.accountCode));
+      if (opts.from) conds.push(sql`${journalEntries.postingDate} >= ${opts.from}`);
+      if (opts.to) conds.push(sql`${journalEntries.postingDate} <= ${opts.to}`);
+      const rows = await tx
+        .select({
+          journalId: journalEntries.id,
+          journalNumber: journalEntries.number,
+          postingDate: journalEntries.postingDate,
+          memo: journalEntries.memo,
+          accountCode: accounts.code,
+          accountName: accounts.name,
+          description: journalLines.description,
+          debitMinor: journalLines.debitMinor,
+          creditMinor: journalLines.creditMinor,
+          debitReportingMinor: journalLines.debitReportingMinor,
+          creditReportingMinor: journalLines.creditReportingMinor,
+          fxRate: journalLines.fxRate,
+          lineCurrency: journalLines.currency,
+        })
+        .from(journalLines)
+        .innerJoin(journalEntries, eq(journalEntries.id, journalLines.journalId))
+        .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+        .where(and(...(conds as never[])))
+        .orderBy(journalEntries.postingDate, journalEntries.createdAt, journalLines.id)
+        .limit(Math.min(1000, Math.max(1, opts.limit ?? 500)));
+
+      let running = 0n;
+      const out = rows.map((r) => {
+        const debit = r.fxRate ? r.debitReportingMinor : r.debitMinor;
+        const credit = r.fxRate ? r.creditReportingMinor : r.creditMinor;
+        running += debit - credit;
+        return {
+          journalId: r.journalId,
+          journalNumber: r.journalNumber,
+          postingDate: r.postingDate,
+          memo: r.memo,
+          accountCode: r.accountCode,
+          accountName: r.accountName,
+          description: r.description,
+          currency: r.fxRate ? currency : r.lineCurrency,
+          debitMinor: debit.toString(),
+          debit: Money.ofMinor(debit, currency).toDecimalString(),
+          creditMinor: credit.toString(),
+          credit: Money.ofMinor(credit, currency).toDecimalString(),
+          runningBalanceMinor: running.toString(),
+          runningBalance: Money.ofMinor(running, currency).toDecimalString(),
+        };
+      });
+      return { currency, rows: out };
+    });
+  }
   async trialBalance(tenantId: string, asOf: string) {
     return withTenant(this.db, tenantId, async (tx) => {
       const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
