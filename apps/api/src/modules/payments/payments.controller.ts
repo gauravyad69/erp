@@ -56,6 +56,20 @@ export class PaymentsController {
     return this.payments.openDocuments(tenantOf(principal), dir);
   }
 
+  @Get("reports/ar-aging")
+  @RequirePermission(PERMISSIONS.paymentsPaymentRead)
+  @ApiOperation({ summary: "Remaining-balance AR aging by currency bucket" })
+  arAging(@CurrentPrincipal() principal: Principal, @Query("asOf") asOf?: string) {
+    return this.payments.arAgingReport(tenantOf(principal), asOf);
+  }
+
+  @Get("reports/ap-aging")
+  @RequirePermission(PERMISSIONS.paymentsPaymentRead)
+  @ApiOperation({ summary: "Remaining-balance AP aging by currency bucket" })
+  apAging(@CurrentPrincipal() principal: Principal, @Query("asOf") asOf?: string) {
+    return this.payments.apAgingReport(tenantOf(principal), asOf);
+  }
+
   @Get(":id")
   @RequirePermission(PERMISSIONS.paymentsPaymentRead)
   @ApiOperation({ summary: "Get payment with allocations" })

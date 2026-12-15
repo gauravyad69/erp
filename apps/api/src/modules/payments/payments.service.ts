@@ -248,6 +248,16 @@ export class PaymentsService {
     });
   }
 
+  /** Public lookup for the banking module (same tx). */
+  async getPaymentInTx(tx: Tx, tenantId: string, paymentId: string) {
+    const [row] = await tx
+      .select()
+      .from(payments)
+      .where(and(eq(payments.tenantId, tenantId), eq(payments.id, paymentId)));
+    if (!row) throw new DomainError("NOT_FOUND", `Payment ${paymentId} not found`);
+    return row;
+  }
+
   async voidPayment(tenantId: string, actorUserId: string, paymentId: string, postingDate?: string) {
     const date = postingDate ?? today();
     return withTenant(this.db, tenantId, async (tx) => {
@@ -392,6 +402,70 @@ export class PaymentsService {
         });
       }
       return out;
+    });
+  }
+
+  /** Remaining-balance AR aging (allocations-aware), bucketed per currency. */
+  async arAgingReport(tenantId: string, asOf?: string) {
+    const asOfDate = asOf ?? today();
+    return withTenant(this.db, tenantId, async (tx) => {
+      const docs = await this.sales.listOpenInvoicesInTx(tx, tenantId);
+      const byCurrency = new Map<string, Record<string, bigint>>();
+      const bucketOf = (dueDate: string | null, postingDate: string | null): string => {
+        const dueMs = Date.parse(dueDate ?? postingDate ?? asOfDate);
+        const days = Math.floor((Date.parse(asOfDate) - dueMs) / 86_400_000);
+        return days <= 0 ? "current" : days <= 30 ? "d1_30" : days <= 60 ? "d31_60" : days <= 90 ? "d61_90" : "over90";
+      };
+      for (const d of docs) {
+        const settled = await this.settledFor(tx, tenantId, { invoiceId: d.id });
+        const remaining = d.totalMinor - settled;
+        if (remaining <= 0n) continue;
+        const buckets = byCurrency.get(d.currency) ?? { current: 0n, d1_30: 0n, d31_60: 0n, d61_90: 0n, over90: 0n };
+        const key = bucketOf(d.dueDate, d.postingDate);
+        buckets[key] = (buckets[key] ?? 0n) + remaining;
+        byCurrency.set(d.currency, buckets);
+      }
+      return {
+        asOf: asOfDate,
+        currencies: Object.fromEntries(
+          [...byCurrency.entries()].map(([cur, buckets]) => [
+            cur,
+            Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, Money.ofMinor(v, cur).toDecimalString()])),
+          ]),
+        ),
+      };
+    });
+  }
+
+  /** Remaining-balance AP aging (allocations-aware), bucketed per currency. */
+  async apAgingReport(tenantId: string, asOf?: string) {
+    const asOfDate = asOf ?? today();
+    return withTenant(this.db, tenantId, async (tx) => {
+      const docs = await this.purchasing.listOpenBillsInTx(tx, tenantId);
+      const byCurrency = new Map<string, Record<string, bigint>>();
+      const bucketOf = (dueDate: string | null, postingDate: string | null): string => {
+        const dueMs = Date.parse(dueDate ?? postingDate ?? asOfDate);
+        const days = Math.floor((Date.parse(asOfDate) - dueMs) / 86_400_000);
+        return days <= 0 ? "current" : days <= 30 ? "d1_30" : days <= 60 ? "d31_60" : days <= 90 ? "d61_90" : "over90";
+      };
+      for (const d of docs) {
+        const settled = await this.settledFor(tx, tenantId, { billId: d.id });
+        const remaining = d.totalMinor - settled;
+        if (remaining <= 0n) continue;
+        const buckets = byCurrency.get(d.currency) ?? { current: 0n, d1_30: 0n, d31_60: 0n, d61_90: 0n, over90: 0n };
+        const key = bucketOf(d.dueDate, d.postingDate);
+        buckets[key] = (buckets[key] ?? 0n) + remaining;
+        byCurrency.set(d.currency, buckets);
+      }
+      return {
+        asOf: asOfDate,
+        currencies: Object.fromEntries(
+          [...byCurrency.entries()].map(([cur, buckets]) => [
+            cur,
+            Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, Money.ofMinor(v, cur).toDecimalString()])),
+          ]),
+        ),
+      };
     });
   }
 
