@@ -17,6 +17,9 @@ export const PERMISSIONS = {
   purchasingBillPost: "purchasing.bill.post",
   inventoryStockMove: "inventory.stock.move",
   inventoryRead: "inventory.read",
+  paymentsPaymentCreate: "payments.payment.create",
+  paymentsPaymentVoid: "payments.payment.void",
+  paymentsPaymentRead: "payments.payment.read",
   hrEmployeeRead: "hr.employee.read",
   hrPayrollPrepare: "hr.payroll.prepare",
   platformAuditRead: "platform.audit.read",
@@ -41,6 +44,9 @@ export const ROLE_PERMISSIONS: Record<TenantRole, Permission[]> = {
     PERMISSIONS.purchasingBillCreate,
     PERMISSIONS.purchasingBillPost,
     PERMISSIONS.inventoryRead,
+    PERMISSIONS.paymentsPaymentCreate,
+    PERMISSIONS.paymentsPaymentVoid,
+    PERMISSIONS.paymentsPaymentRead,
     PERMISSIONS.platformAuditRead,
   ],
   sales: [
@@ -50,11 +56,14 @@ export const ROLE_PERMISSIONS: Record<TenantRole, Permission[]> = {
     PERMISSIONS.inventoryStockMove,
     PERMISSIONS.inventoryRead,
     PERMISSIONS.purchasingBillCreate,
+    PERMISSIONS.paymentsPaymentCreate,
+    PERMISSIONS.paymentsPaymentRead,
   ],
   viewer: [
     PERMISSIONS.accountingReportRead,
     PERMISSIONS.salesInvoiceRead,
     PERMISSIONS.inventoryRead,
+    PERMISSIONS.paymentsPaymentRead,
   ],
 };
 
