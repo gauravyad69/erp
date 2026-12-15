@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { clearAuth, getStoredUser, getTenantId } from './api';
+import { getStoredUser, getTenantId, logout } from './api';
 import type { AuthUser, LoginResponse } from './api';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
@@ -7,8 +7,9 @@ import AccountsPage from './pages/AccountsPage';
 import InvoicesPage from './pages/InvoicesPage';
 import PaymentsPage from './pages/PaymentsPage';
 import JournalsPage from './pages/JournalsPage';
+import HrPage from './pages/HrPage';
 
-type Route = 'dashboard' | 'accounts' | 'invoices' | 'payments' | 'journals';
+type Route = 'dashboard' | 'accounts' | 'invoices' | 'payments' | 'journals' | 'hr';
 
 const NAV_ITEMS: { route: Route; label: string }[] = [
   { route: 'dashboard', label: 'Dashboard' },
@@ -16,6 +17,7 @@ const NAV_ITEMS: { route: Route; label: string }[] = [
   { route: 'invoices', label: 'Invoices' },
   { route: 'payments', label: 'Payments' },
   { route: 'journals', label: 'Journals' },
+  { route: 'hr', label: 'HR' },
 ];
 
 export default function App() {
@@ -34,7 +36,7 @@ export default function App() {
   }
 
   function handleLogout(): void {
-    clearAuth();
+    void logout(); // revokes refresh token server-side, clears local auth
     setUser(null);
     setTenantId(null);
     setRoute('dashboard');
@@ -79,6 +81,7 @@ export default function App() {
         {route === 'invoices' ? <InvoicesPage /> : null}
         {route === 'payments' ? <PaymentsPage /> : null}
         {route === 'journals' ? <JournalsPage /> : null}
+        {route === 'hr' ? <HrPage /> : null}
       </main>
     </div>
   );

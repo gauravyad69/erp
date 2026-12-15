@@ -12,6 +12,7 @@ const EMPTY_LINE: InvoiceLineInput = {
   accountCode: '',
   itemId: '',
   warehouseId: '',
+  taxRatePercent: '',
 };
 
 export default function InvoicesPage() {
@@ -63,6 +64,9 @@ export default function InvoicesPage() {
         unitPrice: line.unitPrice.trim(),
         accountCode: line.accountCode.trim(),
         ...(line.itemId ? { itemId: line.itemId, warehouseId: line.warehouseId ?? '' } : {}),
+        ...(line.taxRatePercent?.trim()
+          ? { taxRatePercent: line.taxRatePercent.trim() }
+          : {}),
       })),
     });
   }
@@ -152,6 +156,20 @@ export default function InvoicesPage() {
                     onChange={(event) => updateLine(index, { unitPrice: event.target.value })}
                   />
                 </label>
+                <label className="field field-inline field-narrow" htmlFor={`line-tax-${index}`}>
+                  <span className="field-label">Tax %</span>
+                  <input
+                    id={`line-tax-${index}`}
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={line.taxRatePercent ?? ''}
+                    onChange={(event) => updateLine(index, { taxRatePercent: event.target.value })}
+                  />
+                </label>
                 <label className="field field-inline" htmlFor={`line-account-${index}`}>
                   <span className="field-label">Account code</span>
                   <input
@@ -232,6 +250,8 @@ export default function InvoicesPage() {
               <tr>
                 <th>Number</th>
                 <th>Customer</th>
+                <th>Net</th>
+                <th>Tax</th>
                 <th>Total</th>
                 <th>Currency</th>
                 <th>Status</th>
@@ -242,6 +262,8 @@ export default function InvoicesPage() {
                 <tr key={invoice.id}>
                   <td className="mono">{invoice.number}</td>
                   <td>{invoice.customerName}</td>
+                  <td className="mono">{formatDecimalString(invoice.netTotal)}</td>
+                  <td className="mono">{formatDecimalString(invoice.taxTotal)}</td>
                   <td className="mono">{formatDecimalString(invoice.total)}</td>
                   <td>{invoice.currency}</td>
                   <td>
@@ -251,7 +273,7 @@ export default function InvoicesPage() {
               ))}
               {data.length === 0 ? (
                 <tr>
-                  <td className="muted" colSpan={5}>
+                  <td className="muted" colSpan={7}>
                     No invoices yet.
                   </td>
                 </tr>
