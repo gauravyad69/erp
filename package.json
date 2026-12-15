@@ -1,0 +1,28 @@
+{
+  "name": "erp",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.32.1",
+  "engines": { "node": ">=20", "pnpm": ">=10" },
+  "scripts": {
+    "dev": "pnpm --filter @erp/api dev",
+    "dev:web": "pnpm --filter @erp/web dev",
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "build:deps": "pnpm --filter @erp/core --filter @erp/db build",
+    "typecheck": "pnpm build:deps && pnpm -r --workspace-concurrency=1 typecheck",
+    "test": "pnpm build:deps && pnpm -r --workspace-concurrency=1 test",
+    "lint": "eslint apps/api/src packages/core/src packages/db/src && pnpm --filter @erp/web lint",
+    "seed": "pnpm db:seed",
+    "format": "prettier --write .",
+    "db:generate": "pnpm --filter @erp/db db:generate",
+    "db:migrate": "pnpm --filter @erp/db db:migrate",
+    "db:seed": "pnpm --filter @erp/db db:seed",
+    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "eslint": "^9.18.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.20.0"
+  }
+}
