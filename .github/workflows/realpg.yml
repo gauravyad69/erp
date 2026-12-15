@@ -1,0 +1,72 @@
+name: Real Postgres Smoke
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  realpg:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp
+          POSTGRES_DB: erp
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --ignore-scripts
+
+      - name: Build dependencies (@erp/core, @erp/db)
+        run: pnpm --filter @erp/core --filter @erp/db build
+
+      - name: Migrate and seed database
+        env:
+          DATABASE_URL: postgres://erp:erp@localhost:5432/erp
+        run: pnpm --filter @erp/db db:migrate && pnpm --filter @erp/db db:seed
+
+      - name: Build API
+        run: pnpm --filter @erp/api build
+
+      - name: Start API
+        run: |
+          DATABASE_URL_APP=postgres://erp_app:erp@localhost:5432/erp \
+          JWT_SECRET=ci-secret-at-least-32-characters-long PORT=3000 \
+          node apps/api/dist/main.js &
+
+      - name: Wait for API health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/api/v1/health; then
+              echo
+              echo "API is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API did not become healthy in time" >&2
+          exit 1
+
+      - name: Run real-Postgres smoke test
+        run: python3 scripts/realpg-smoke.py
