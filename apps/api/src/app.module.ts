@@ -3,6 +3,7 @@ import { AccountingModule } from "./modules/accounting/accounting.module.js";
 import { InventoryModule } from "./modules/inventory/inventory.module.js";
 import { DatabaseModule } from "./modules/kernel/database.module.js";
 import { KernelModule } from "./modules/kernel/kernel.module.js";
+import { PaymentsModule } from "./modules/payments/payments.module.js";
 import { PlatformModule } from "./modules/platform/platform.module.js";
 import { PurchasingModule } from "./modules/purchasing/purchasing.module.js";
 import { SalesModule } from "./modules/sales/sales.module.js";
@@ -15,6 +16,7 @@ import { SalesModule } from "./modules/sales/sales.module.js";
     InventoryModule,
     SalesModule,
     PurchasingModule,
+    PaymentsModule,
     PlatformModule,
   ],
 })
