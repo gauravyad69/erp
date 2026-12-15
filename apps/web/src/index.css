@@ -61,6 +61,10 @@ select {
   padding: 1.25rem;
 }
 
+.stacked-card {
+  margin-top: 1.5rem;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
