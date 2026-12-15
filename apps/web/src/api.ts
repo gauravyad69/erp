@@ -220,3 +220,75 @@ export function createInvoice(input: CreateInvoiceInput): Promise<Invoice> {
     body: JSON.stringify(input),
   });
 }
+
+export type PaymentDirection = 'receipt' | 'payment';
+
+export interface OpenDocument {
+  type: 'invoice' | 'bill';
+  id: string;
+  number: string | null;
+  counterpartyName: string;
+  status: string;
+  currency: string;
+  total: string;
+  settledMinor: string;
+  remaining: string;
+  dueDate: string | null;
+}
+
+export interface PaymentAllocationInput {
+  invoiceId?: string;
+  billId?: string;
+  amount: string;
+}
+
+export interface CreatePaymentInput {
+  direction: PaymentDirection;
+  amount: string;
+  currency: string;
+  accountCode: string;
+  paymentDate?: string;
+  method?: string;
+  reference?: string;
+  allocations: PaymentAllocationInput[];
+}
+
+export interface Payment {
+  id: string;
+  direction: PaymentDirection;
+  counterpartyName: string;
+  amount: string;
+  currency: string;
+  paymentDate: string;
+  status: string;
+  allocations: Array<{ invoiceId: string | null; billId: string | null; amount: string }>;
+}
+
+/** GET /payments/open-documents?direction=receipt|payment */
+export function getOpenDocuments(direction: PaymentDirection): Promise<OpenDocument[]> {
+  return request<OpenDocument[]>(`/payments/open-documents?direction=${direction}`);
+}
+
+/** GET /payments?direction= */
+export function getPayments(direction?: PaymentDirection): Promise<Payment[]> {
+  const suffix = direction ? `?direction=${direction}` : '';
+  return request<Payment[]>(`/payments${suffix}`);
+}
+
+/** POST /payments (201) */
+export function createPayment(input: CreatePaymentInput): Promise<Payment> {
+  return request<Payment>('/payments', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify(input),
+  });
+}
+
+/** POST /payments/:id/void */
+export function voidPayment(id: string): Promise<Payment> {
+  return request<Payment>(`/payments/${id}/void`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({}),
+  });
+}
