@@ -244,6 +244,10 @@ export const items = inventory.table(
     sku: text("sku").notNull(),
     name: text("name").notNull(),
     uom: text("uom").notNull().default("EA"),
+    // Weighted-average cost in integer minor units, maintained on stock-in
+    // moves (see InventoryService.applyStockMoveInTx). DEFAULT 0 keeps
+    // drizzle-kit snapshots free of BigInt literals.
+    avgCostMinor: bigint("avg_cost_minor", { mode: "bigint" }).notNull().default(sql`0`),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique("items_tenant_sku_unique").on(t.tenantId, t.sku)],
@@ -358,6 +362,7 @@ export const invoices = sales.table(
     currency: text("currency").notNull().default("USD"),
     totalMinor: bigint("total_minor", { mode: "bigint" }).notNull(),
     journalEntryId: uuid("journal_entry_id").references(() => journalEntries.id),
+    cogsJournalEntryId: uuid("cogs_journal_entry_id").references(() => journalEntries.id),
     dueDate: date("due_date"),
     postingDate: date("posting_date"),
     createdBy: uuid("created_by").references(() => users.id),
@@ -379,6 +384,8 @@ export const invoiceLines = sales.table(
     tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
     invoiceId: uuid("invoice_id").notNull().references(() => invoices.id),
     accountId: uuid("account_id").notNull().references(() => accounts.id),
+    itemId: uuid("item_id").references(() => items.id),
+    warehouseId: uuid("warehouse_id").references(() => warehouses.id),
     description: text("description").notNull().default(""),
     quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
     unitPriceMinor: bigint("unit_price_minor", { mode: "bigint" }).notNull(),
