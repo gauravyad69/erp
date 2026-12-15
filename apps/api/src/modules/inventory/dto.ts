@@ -35,6 +35,47 @@ export class CreateWarehouseDto {
   name!: string;
 }
 
+import { ArrayMinSize, IsArray, IsEnum, ValidateNested } from "class-validator";
+import { Type } from "class-transformer";
+
+export class DeliveryLineDto {
+  @ApiProperty()
+  @IsString()
+  itemId!: string;
+
+  @ApiProperty()
+  @IsString()
+  warehouseId!: string;
+
+  @ApiProperty({ example: "5", description: "Positive quantity magnitude" })
+  @IsString()
+  @Matches(/^\d+(\.\d+)?$/, { message: "quantity must be a positive decimal string" })
+  quantity!: string;
+
+  @ApiProperty({ required: false, description: "Inbound unit cost, integer minor units (string); required for inbound standalone deliveries" })
+  @IsOptional()
+  @Matches(/^\d+$/)
+  unitCostMinor?: string;
+}
+
+export class CreateDeliveryDto {
+  @ApiProperty({ enum: ["inbound", "outbound"] })
+  @IsEnum(["inbound", "outbound"])
+  type!: "inbound" | "outbound";
+
+  @ApiProperty({ required: false, default: "USD" })
+  @IsOptional()
+  @IsString()
+  currency?: string;
+
+  @ApiProperty({ type: [DeliveryLineDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => DeliveryLineDto)
+  lines!: DeliveryLineDto[];
+}
+
 export class CreateStockMoveDto {
   @ApiProperty()
   @IsString()

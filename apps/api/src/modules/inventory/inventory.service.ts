@@ -1,12 +1,13 @@
 import { Injectable } from "@nestjs/common";
 import { Inject } from "@nestjs/common";
 import { DomainError } from "@erp/core";
-import { items, stockMoves, warehouses, withTenant, type DbLike } from "@erp/db";
+import { deliveryLines, deliveryOrders, items, stockMoves, warehouses, withTenant, type DbLike, type Tx } from "@erp/db";
 import { and, eq, sql } from "drizzle-orm";
 import { AuditService } from "../kernel/audit.service.js";
+import { NumberingService } from "../kernel/numbering.service.js";
 import { OutboxService } from "../kernel/outbox.service.js";
 import { DRIZZLE_DB } from "../kernel/types.js";
-import type { CreateItemDto, CreateStockMoveDto, CreateWarehouseDto } from "./dto.js";
+import type { CreateDeliveryDto, CreateItemDto, CreateStockMoveDto, CreateWarehouseDto } from "./dto.js";
 
 /** Decimal string -> scaled bigint (scale 10^4, matching numeric(19,4)); truncates beyond 4dp. */
 function parseScaled4(value: string): bigint {
@@ -34,6 +35,7 @@ function divRoundHalfUp(num: bigint, den: bigint): bigint {
 export class InventoryService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DbLike,
+    private readonly numbering: NumberingService,
     private readonly outbox: OutboxService,
     private readonly audit: AuditService,
   ) {}
@@ -212,6 +214,166 @@ export class InventoryService {
         referenceId: dto.referenceId,
       });
       return move;
+    });
+  }
+
+  /**
+   * Create a delivery document inside the caller's transaction: applies one
+   * stock move per line (outbound at weighted-average cost, inbound at the
+   * supplied unit cost) and records the delivery. No GL journal here —
+   * sales COGS/valuation post at invoice/work-order time.
+   */
+  async createDeliveryInTx(
+    tx: Tx,
+    input: {
+      tenantId: string;
+      actorUserId: string;
+      type: "inbound" | "outbound";
+      referenceType: "none" | "sales_order" | "purchase_order";
+      referenceId?: string;
+      currency: string;
+      lines: Array<{ itemId: string; warehouseId: string; quantity: string; unitCostMinor?: bigint }>;
+    },
+  ) {
+    if (input.lines.length === 0) throw new DomainError("VALIDATION", "Delivery needs at least one line");
+    const number = await this.numbering.next(tx, input.tenantId, "DLV");
+    const [delivery] = await tx
+      .insert(deliveryOrders)
+      .values({
+        tenantId: input.tenantId,
+        number,
+        type: input.type,
+        referenceType: input.referenceType,
+        referenceId: input.referenceId ?? null,
+        status: "posted",
+        createdBy: input.actorUserId,
+      })
+      .returning();
+    if (!delivery) throw new Error("delivery insert failed");
+
+    const lineViews = [];
+    for (const line of input.lines) {
+      if (parseScaled4(line.quantity) <= 0n) {
+        throw new DomainError("VALIDATION", "Delivery line quantity must be positive");
+      }
+      const signed = input.type === "outbound" ? `-${line.quantity}` : line.quantity;
+      const { unitCostMinor } = await this.applyStockMoveInTx(tx, {
+        tenantId: input.tenantId,
+        actorUserId: input.actorUserId,
+        itemId: line.itemId,
+        warehouseId: line.warehouseId,
+        quantity: signed,
+        unitCostMinor: line.unitCostMinor ?? 0n,
+        currency: input.currency,
+        referenceType: "delivery",
+        referenceId: delivery.id,
+      });
+      await tx.insert(deliveryLines).values({
+        tenantId: input.tenantId,
+        deliveryId: delivery.id,
+        itemId: line.itemId,
+        warehouseId: line.warehouseId,
+        quantity: line.quantity,
+        unitCostMinor,
+      });
+      lineViews.push({ itemId: line.itemId, warehouseId: line.warehouseId, quantity: line.quantity, unitCostMinor: unitCostMinor.toString() });
+    }
+
+    await this.outbox.emit(tx, {
+      tenantId: input.tenantId,
+      type: "inventory.delivery.posted.v1",
+      aggregateType: "delivery_order",
+      aggregateId: delivery.id,
+      payload: {
+        deliveryId: delivery.id,
+        number,
+        deliveryType: input.type,
+        referenceType: input.referenceType,
+        referenceId: input.referenceId ?? null,
+      },
+    });
+    await this.audit.record(tx, {
+      tenantId: input.tenantId,
+      actorUserId: input.actorUserId,
+      action: "inventory.delivery.posted",
+      entityType: "delivery_order",
+      entityId: delivery.id,
+      after: { number, type: input.type, referenceType: input.referenceType },
+    });
+    return { ...delivery, lines: lineViews };
+  }
+
+  async createDelivery(tenantId: string, actorUserId: string, dto: CreateDeliveryDto) {
+    return withTenant(this.db, tenantId, async (tx) => {
+      if (dto.type === "inbound") {
+        for (const line of dto.lines) {
+          if (!line.unitCostMinor) {
+            throw new DomainError("VALIDATION", "Inbound deliveries require unitCostMinor per line");
+          }
+        }
+      }
+      return this.createDeliveryInTx(tx, {
+        tenantId,
+        actorUserId,
+        type: dto.type,
+        referenceType: "none",
+        currency: dto.currency ?? "USD",
+        lines: dto.lines.map((l) => ({
+          itemId: l.itemId,
+          warehouseId: l.warehouseId,
+          quantity: l.quantity,
+          unitCostMinor: l.unitCostMinor ? BigInt(l.unitCostMinor) : undefined,
+        })),
+      });
+    });
+  }
+
+  async listDeliveries(tenantId: string, limit = 50) {
+    return withTenant(this.db, tenantId, async (tx) =>
+      tx
+        .select()
+        .from(deliveryOrders)
+        .where(eq(deliveryOrders.tenantId, tenantId))
+        .orderBy(deliveryOrders.createdAt)
+        .limit(Math.min(200, Math.max(1, limit))),
+    );
+  }
+
+  /** On-hand valuation at weighted-average cost, per item and total (base currency assumption: avg costs are booked in tenant base currency). */
+  async valuationReport(tenantId: string) {
+    return withTenant(this.db, tenantId, async (tx) => {
+      const { tenants } = await import("@erp/db");
+      const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
+      const currency = tenant?.baseCurrency ?? "USD";
+      const itemRows = await tx.select().from(items).where(eq(items.tenantId, tenantId));
+      const balances = await tx
+        .select({ itemId: stockMoves.itemId, quantity: sql<string>`sum(${stockMoves.quantity})` })
+        .from(stockMoves)
+        .where(eq(stockMoves.tenantId, tenantId))
+        .groupBy(stockMoves.itemId);
+      const qtyByItem = new Map(balances.map((b) => [b.itemId, b.quantity ?? "0"]));
+      let totalMinor = 0n;
+      const rows = itemRows.map((item) => {
+        const qty = qtyByItem.get(item.id) ?? "0";
+        const valueMinor = divRoundHalfUp(parseScaled4(qty) * item.avgCostMinor, 10000n);
+        totalMinor += valueMinor;
+        return {
+          itemId: item.id,
+          sku: item.sku,
+          name: item.name,
+          uom: item.uom,
+          quantity: qty,
+          avgCostMinor: item.avgCostMinor.toString(),
+          valueMinor: valueMinor.toString(),
+        };
+      });
+      const { Money } = await import("@erp/core");
+      return {
+        currency,
+        rows,
+        totalMinor: totalMinor.toString(),
+        total: Money.ofMinor(totalMinor, currency).toDecimalString(),
+      };
     });
   }
 

@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Post } from "@nestjs/common";
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import { InventoryService } from "./inventory.service.js";
-import { CreateItemDto, CreateStockMoveDto, CreateWarehouseDto } from "./dto.js";
+import { CreateDeliveryDto, CreateItemDto, CreateStockMoveDto, CreateWarehouseDto } from "./dto.js";
 import { CurrentPrincipal, RequirePermission } from "../kernel/decorators.js";
 import { PERMISSIONS } from "../kernel/permissions.js";
 import type { Principal } from "../kernel/types.js";
@@ -49,6 +49,27 @@ export class InventoryController {
   @ApiOperation({ summary: "Record append-only stock movement (derived on-hand)" })
   createMove(@CurrentPrincipal() principal: Principal, @Body() dto: CreateStockMoveDto) {
     return this.inventory.createStockMove(tenantOf(principal), principal.userId, dto);
+  }
+
+  @Post("deliveries")
+  @RequirePermission(PERMISSIONS.inventoryStockMove)
+  @ApiOperation({ summary: "Record a standalone delivery (inbound/outbound stock document)" })
+  createDelivery(@CurrentPrincipal() principal: Principal, @Body() dto: CreateDeliveryDto) {
+    return this.inventory.createDelivery(tenantOf(principal), principal.userId, dto);
+  }
+
+  @Get("deliveries")
+  @RequirePermission(PERMISSIONS.inventoryRead)
+  @ApiOperation({ summary: "List deliveries" })
+  listDeliveries(@CurrentPrincipal() principal: Principal) {
+    return this.inventory.listDeliveries(tenantOf(principal));
+  }
+
+  @Get("valuation")
+  @RequirePermission(PERMISSIONS.inventoryRead)
+  @ApiOperation({ summary: "Inventory valuation at weighted-average cost" })
+  valuation(@CurrentPrincipal() principal: Principal) {
+    return this.inventory.valuationReport(tenantOf(principal));
   }
 
   @Get("stock")
