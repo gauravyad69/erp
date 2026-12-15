@@ -1,0 +1,1 @@
+ALTER TABLE "sales"."invoices" ADD COLUMN "fx_rate" numeric(19, 8);

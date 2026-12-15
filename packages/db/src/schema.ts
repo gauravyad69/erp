@@ -32,6 +32,7 @@ export const tenantRoleEnum = kernel.enum("tenant_role", [
   "admin",
   "accountant",
   "sales",
+  "hr",
   "viewer",
 ]);
 
@@ -91,8 +92,46 @@ export const outboxEvents = kernel.table(
     payload: jsonb("payload").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
     processedAt: timestamp("processed_at", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    deadLetteredAt: timestamp("dead_lettered_at", { withTimezone: true }),
   },
   (t) => [index("outbox_unprocessed_idx").on(t.processedAt, t.occurredAt)],
+);
+
+export const refreshTokens = kernel.table(
+  "refresh_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").notNull().references(() => users.id),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    replacedById: uuid("replaced_by_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (t) => [index("refresh_tokens_user_idx").on(t.userId)],
+);
+// NOTE: no tenant_id/RLS (global identity like `users`); only the SHA-256
+// hash of the opaque token is stored. See docs/specs/tenancy-auth.md.
+
+export const notifications = kernel.table(
+  "notifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    type: text("type").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    aggregateType: text("aggregate_type"),
+    aggregateId: text("aggregate_id"),
+    payload: jsonb("payload"),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("notifications_tenant_created_idx").on(t.tenantId, t.createdAt)],
 );
 
 export const idempotencyKeys = kernel.table(
@@ -211,6 +250,12 @@ export const journalLines = accounting.table(
     debitMinor: bigint("debit_minor", { mode: "bigint" }).notNull(),
     creditMinor: bigint("credit_minor", { mode: "bigint" }).notNull(),
     currency: text("currency").notNull(),
+    // FX: debit/creditMinor are transaction-currency amounts; the reporting
+    // pair is the base-currency conversion (trial balance aggregates these).
+    // fxRate null => same-currency journal, reporting == transaction amounts.
+    fxRate: numeric("fx_rate", { precision: 19, scale: 8 }),
+    debitReportingMinor: bigint("debit_reporting_minor", { mode: "bigint" }).notNull().default(sql`0`),
+    creditReportingMinor: bigint("credit_reporting_minor", { mode: "bigint" }).notNull().default(sql`0`),
     description: text("description").notNull().default(""),
     // discount/tax extension points: fx_rate + reporting amount added when FX lands (ADR-0003)
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -361,6 +406,8 @@ export const invoices = sales.table(
     status: invoiceStatusEnum("status").notNull().default("draft"),
     currency: text("currency").notNull().default("USD"),
     totalMinor: bigint("total_minor", { mode: "bigint" }).notNull(),
+    taxTotalMinor: bigint("tax_total_minor", { mode: "bigint" }).notNull().default(sql`0`),
+    fxRate: numeric("fx_rate", { precision: 19, scale: 8 }),
     journalEntryId: uuid("journal_entry_id").references(() => journalEntries.id),
     cogsJournalEntryId: uuid("cogs_journal_entry_id").references(() => journalEntries.id),
     dueDate: date("due_date"),
@@ -386,6 +433,7 @@ export const invoiceLines = sales.table(
     accountId: uuid("account_id").notNull().references(() => accounts.id),
     itemId: uuid("item_id").references(() => items.id),
     warehouseId: uuid("warehouse_id").references(() => warehouses.id),
+    taxRatePercent: numeric("tax_rate_percent", { precision: 9, scale: 4 }).notNull().default("0"),
     description: text("description").notNull().default(""),
     quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
     unitPriceMinor: bigint("unit_price_minor", { mode: "bigint" }).notNull(),
@@ -484,6 +532,7 @@ export const payments = paymentsSchema.table(
     accountId: uuid("account_id").notNull().references(() => accounts.id),
     currency: text("currency").notNull().default("USD"),
     amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    fxRate: numeric("fx_rate", { precision: 19, scale: 8 }),
     paymentDate: date("payment_date").notNull(),
     method: text("method").notNull().default("bank_transfer"),
     reference: text("reference"),
@@ -523,6 +572,66 @@ export const paymentAllocations = paymentsSchema.table(
   ],
 );
 
+/* ------------------------------------------------------------------ */
+/* hr schema                                                           */
+/* ------------------------------------------------------------------ */
+export const hr = pgSchema("hr");
+
+export const employees = hr.table(
+  "employees",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    email: text("email"),
+    department: text("department").notNull().default(""),
+    jobTitle: text("job_title").notNull().default(""),
+    hireDate: date("hire_date"),
+    status: text("status").notNull().default("active"),
+    userId: uuid("user_id").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("employees_tenant_code_unique").on(t.tenantId, t.code),
+    check("employees_status_check", sql`${t.status} in ('active', 'terminated')`),
+  ],
+);
+
+export const payrollRuns = hr.table(
+  "payroll_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    periodCode: text("period_code").notNull(),
+    status: text("status").notNull().default("draft"),
+    memo: text("memo").notNull().default(""),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("payroll_runs_tenant_period_unique").on(t.tenantId, t.periodCode),
+    check("payroll_runs_status_check", sql`${t.status} in ('draft', 'void')`),
+  ],
+);
+
+export const payrollLines = hr.table(
+  "payroll_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    runId: uuid("run_id").notNull().references(() => payrollRuns.id),
+    employeeId: uuid("employee_id").notNull().references(() => employees.id),
+    grossMinor: bigint("gross_minor", { mode: "bigint" }).notNull(),
+    deductionsMinor: bigint("deductions_minor", { mode: "bigint" }).notNull().default(sql`0`),
+    netMinor: bigint("net_minor", { mode: "bigint" }).notNull(),
+  },
+  (t) => [
+    unique("payroll_lines_run_employee_unique").on(t.runId, t.employeeId),
+    check("payroll_lines_amounts_check", sql`${t.grossMinor} >= 0 and ${t.deductionsMinor} >= 0 and ${t.netMinor} >= 0`),
+  ],
+);
+
 /** Tenant-owned tables that need RLS policies (see sql/rls.sql). */
 export const TENANT_TABLES: Array<{ schema: string; table: string }> = [
   { schema: "kernel", table: "memberships" },
@@ -547,6 +656,10 @@ export const TENANT_TABLES: Array<{ schema: string; table: string }> = [
   { schema: "purchasing", table: "purchase_bill_lines" },
   { schema: "payments", table: "payments" },
   { schema: "payments", table: "payment_allocations" },
+  { schema: "kernel", table: "notifications" },
+  { schema: "hr", table: "employees" },
+  { schema: "hr", table: "payroll_runs" },
+  { schema: "hr", table: "payroll_lines" },
 ];
 
 export const schema = {
@@ -574,5 +687,10 @@ export const schema = {
   purchaseBillLines,
   payments,
   paymentAllocations,
+  refreshTokens,
+  notifications,
+  employees,
+  payrollRuns,
+  payrollLines,
 };
 export type Schema = typeof schema;

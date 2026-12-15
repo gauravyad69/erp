@@ -29,6 +29,20 @@
       "when": 1797311090036,
       "tag": "0003_rainy_rockslide",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797312360325,
+      "tag": "0004_sweet_earthquake",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797312582247,
+      "tag": "0005_lumpy_onslaught",
+      "breakpoints": true
     }
   ]
 }
