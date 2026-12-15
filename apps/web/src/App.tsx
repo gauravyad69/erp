@@ -6,14 +6,16 @@ import DashboardPage from './pages/DashboardPage';
 import AccountsPage from './pages/AccountsPage';
 import InvoicesPage from './pages/InvoicesPage';
 import PaymentsPage from './pages/PaymentsPage';
+import JournalsPage from './pages/JournalsPage';
 
-type Route = 'dashboard' | 'accounts' | 'invoices' | 'payments';
+type Route = 'dashboard' | 'accounts' | 'invoices' | 'payments' | 'journals';
 
 const NAV_ITEMS: { route: Route; label: string }[] = [
   { route: 'dashboard', label: 'Dashboard' },
   { route: 'accounts', label: 'Accounts' },
   { route: 'invoices', label: 'Invoices' },
   { route: 'payments', label: 'Payments' },
+  { route: 'journals', label: 'Journals' },
 ];
 
 export default function App() {
@@ -76,6 +78,7 @@ export default function App() {
         {route === 'accounts' ? <AccountsPage /> : null}
         {route === 'invoices' ? <InvoicesPage /> : null}
         {route === 'payments' ? <PaymentsPage /> : null}
+        {route === 'journals' ? <JournalsPage /> : null}
       </main>
     </div>
   );

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createInvoice, getInvoices } from '../api';
+import { createInvoice, getInvoices, getItems, getWarehouses } from '../api';
 import type { InvoiceLineInput } from '../api';
 import { formatDecimalString } from '../lib/money';
 
@@ -10,6 +10,8 @@ const EMPTY_LINE: InvoiceLineInput = {
   quantity: '1',
   unitPrice: '0.00',
   accountCode: '',
+  itemId: '',
+  warehouseId: '',
 };
 
 export default function InvoicesPage() {
@@ -22,6 +24,8 @@ export default function InvoicesPage() {
     queryKey: ['invoices'],
     queryFn: getInvoices,
   });
+  const itemsQuery = useQuery({ queryKey: ['items'], queryFn: getItems });
+  const warehousesQuery = useQuery({ queryKey: ['warehouses'], queryFn: getWarehouses });
 
   const mutation = useMutation({
     mutationFn: createInvoice,
@@ -58,6 +62,7 @@ export default function InvoicesPage() {
         quantity: line.quantity.trim(),
         unitPrice: line.unitPrice.trim(),
         accountCode: line.accountCode.trim(),
+        ...(line.itemId ? { itemId: line.itemId, warehouseId: line.warehouseId ?? '' } : {}),
       })),
     });
   }
@@ -157,6 +162,39 @@ export default function InvoicesPage() {
                     onChange={(event) => updateLine(index, { accountCode: event.target.value })}
                     placeholder="4000"
                   />
+                </label>
+                <label className="field field-inline" htmlFor={`line-item-${index}`}>
+                  <span className="field-label">Item (optional, COGS)</span>
+                  <select
+                    id={`line-item-${index}`}
+                    className="input"
+                    value={line.itemId ?? ''}
+                    onChange={(event) => updateLine(index, { itemId: event.target.value })}
+                  >
+                    <option value="">— none —</option>
+                    {(itemsQuery.data ?? []).map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.sku} · {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field field-inline" htmlFor={`line-wh-${index}`}>
+                  <span className="field-label">Warehouse</span>
+                  <select
+                    id={`line-wh-${index}`}
+                    className="input"
+                    disabled={!line.itemId}
+                    value={line.warehouseId ?? ''}
+                    onChange={(event) => updateLine(index, { warehouseId: event.target.value })}
+                  >
+                    <option value="">— select —</option>
+                    {(warehousesQuery.data ?? []).map((wh) => (
+                      <option key={wh.id} value={wh.id}>
+                        {wh.code} · {wh.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <button
                   className="btn btn-ghost"
