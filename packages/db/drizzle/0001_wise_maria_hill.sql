@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "journal_entries_reverses_unique" ON "accounting"."journal_entries" USING btree ("reverses_journal_id") WHERE "accounting"."journal_entries"."reverses_journal_id" is not null;
