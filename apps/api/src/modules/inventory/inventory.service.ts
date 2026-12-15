@@ -8,9 +8,27 @@ import { OutboxService } from "../kernel/outbox.service.js";
 import { DRIZZLE_DB } from "../kernel/types.js";
 import type { CreateItemDto, CreateStockMoveDto, CreateWarehouseDto } from "./dto.js";
 
+/** Decimal string -> scaled bigint (scale 10^4, matching numeric(19,4)); truncates beyond 4dp. */
+function parseScaled4(value: string): bigint {
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value.trim());
+  if (!m) throw new DomainError("VALIDATION", `Invalid quantity: ${value}`);
+  const frac = (m[3] ?? "").padEnd(4, "0").slice(0, 4);
+  const scaled = BigInt(m[2] ?? "0") * 10000n + BigInt(frac || "0");
+  return m[1] === "-" ? -scaled : scaled;
+}
+
+/** round(num/den) half-up for non-negative num, positive den. */
+function divRoundHalfUp(num: bigint, den: bigint): bigint {
+  const q = num / den;
+  const r = num % den;
+  return r * 2n >= den ? q + 1n : q;
+}
+
 /**
  * Inventory public interface. Stock is append-only movements; on-hand is
  * always derived (SUM(quantity)), never a stored authoritative balance.
+ * Item cost is a weighted average (minor units) maintained on stock-in
+ * moves; stock-out moves are valued at the current average (COGS input).
  */
 @Injectable()
 export class InventoryService {
@@ -24,7 +42,13 @@ export class InventoryService {
     return withTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
         .insert(items)
-        .values({ tenantId, sku: dto.sku, name: dto.name, uom: dto.uom ?? "EA" })
+        .values({
+          tenantId,
+          sku: dto.sku,
+          name: dto.name,
+          uom: dto.uom ?? "EA",
+          ...(dto.avgCostMinor ? { avgCostMinor: BigInt(dto.avgCostMinor) } : {}),
+        })
         .returning()
         .catch(() => {
           throw new DomainError("CONFLICT", `SKU ${dto.sku} already exists`);
@@ -74,55 +98,118 @@ export class InventoryService {
     );
   }
 
+  /** Public lookups for sibling modules (same tx). */
+  async getItemInTx(tx: import("@erp/db").Tx, tenantId: string, itemId: string) {
+    const [row] = await tx
+      .select()
+      .from(items)
+      .where(and(eq(items.tenantId, tenantId), eq(items.id, itemId)));
+    if (!row) throw new DomainError("NOT_FOUND", `Item ${itemId} not found`);
+    return row;
+  }
+
+  async getWarehouseInTx(tx: import("@erp/db").Tx, tenantId: string, warehouseId: string) {
+    const [row] = await tx
+      .select()
+      .from(warehouses)
+      .where(and(eq(warehouses.tenantId, tenantId), eq(warehouses.id, warehouseId)));
+    if (!row) throw new DomainError("NOT_FOUND", `Warehouse ${warehouseId} not found`);
+    return row;
+  }
+
+  /**
+   * Apply a stock move inside the caller's transaction.
+   * Stock-in (quantity > 0): valued at input unitCostMinor; item weighted
+   * average cost is recomputed over total on-hand (all warehouses).
+   * Stock-out (quantity < 0): valued at the item's current average cost.
+   */
+  async applyStockMoveInTx(
+    tx: import("@erp/db").Tx,
+    input: {
+      tenantId: string;
+      actorUserId: string;
+      itemId: string;
+      warehouseId: string;
+      quantity: string;
+      unitCostMinor: bigint;
+      currency: string;
+      referenceType?: string;
+      referenceId?: string;
+    },
+  ) {
+    const item = await this.getItemInTx(tx, input.tenantId, input.itemId);
+    await this.getWarehouseInTx(tx, input.tenantId, input.warehouseId);
+    const scaledQty = parseScaled4(input.quantity);
+    if (scaledQty === 0n) throw new DomainError("VALIDATION", "quantity must be non-zero");
+
+    let unitCostMinor = input.unitCostMinor;
+    if (scaledQty > 0n) {
+      const [sumRow] = await tx
+        .select({ total: sql<string | null>`sum(${stockMoves.quantity})` })
+        .from(stockMoves)
+        .where(eq(stockMoves.itemId, input.itemId));
+      const onHandBefore = parseScaled4(sumRow?.total ?? "0");
+      const newOnHand = onHandBefore + scaledQty;
+      const newAvg =
+        onHandBefore <= 0n || newOnHand <= 0n
+          ? unitCostMinor
+          : divRoundHalfUp(onHandBefore * item.avgCostMinor + scaledQty * unitCostMinor, newOnHand);
+      await tx.update(items).set({ avgCostMinor: newAvg }).where(eq(items.id, item.id));
+    } else {
+      unitCostMinor = item.avgCostMinor;
+    }
+
+    const [move] = await tx
+      .insert(stockMoves)
+      .values({
+        tenantId: input.tenantId,
+        itemId: input.itemId,
+        warehouseId: input.warehouseId,
+        quantity: input.quantity,
+        unitCostMinor,
+        currency: input.currency.toUpperCase(),
+        referenceType: input.referenceType ?? null,
+        referenceId: input.referenceId ?? null,
+        createdBy: input.actorUserId,
+      })
+      .returning();
+    if (!move) throw new Error("stock move insert failed");
+    await this.outbox.emit(tx, {
+      tenantId: input.tenantId,
+      type: "inventory.stock.moved.v1",
+      aggregateType: "stock_move",
+      aggregateId: move.id,
+      payload: {
+        stockMoveId: move.id,
+        itemId: input.itemId,
+        warehouseId: input.warehouseId,
+        quantity: input.quantity,
+        unitCostMinor: unitCostMinor.toString(),
+      },
+    });
+    await this.audit.record(tx, {
+      tenantId: input.tenantId,
+      actorUserId: input.actorUserId,
+      action: "inventory.stock.moved",
+      entityType: "stock_move",
+      entityId: move.id,
+      after: { itemId: input.itemId, quantity: input.quantity, unitCostMinor: unitCostMinor.toString() },
+    });
+    return { move, unitCostMinor };
+  }
+
   async createStockMove(tenantId: string, actorUserId: string, dto: CreateStockMoveDto) {
     return withTenant(this.db, tenantId, async (tx) => {
-      const [item] = await tx
-        .select()
-        .from(items)
-        .where(and(eq(items.tenantId, tenantId), eq(items.id, dto.itemId)));
-      if (!item) throw new DomainError("NOT_FOUND", `Item ${dto.itemId} not found`);
-      const [warehouse] = await tx
-        .select()
-        .from(warehouses)
-        .where(and(eq(warehouses.tenantId, tenantId), eq(warehouses.id, dto.warehouseId)));
-      if (!warehouse) throw new DomainError("NOT_FOUND", `Warehouse ${dto.warehouseId} not found`);
-      if (dto.quantity === "0" || dto.quantity === "0.0000") {
-        throw new DomainError("VALIDATION", "quantity must be non-zero");
-      }
-      const [move] = await tx
-        .insert(stockMoves)
-        .values({
-          tenantId,
-          itemId: dto.itemId,
-          warehouseId: dto.warehouseId,
-          quantity: dto.quantity,
-          unitCostMinor: BigInt(dto.unitCostMinor ?? "0"),
-          currency: (dto.currency ?? "USD").toUpperCase(),
-          referenceType: dto.referenceType ?? null,
-          referenceId: dto.referenceId ?? null,
-          createdBy: actorUserId,
-        })
-        .returning();
-      if (!move) throw new Error("stock move insert failed");
-      await this.outbox.emit(tx, {
-        tenantId,
-        type: "inventory.stock.moved.v1",
-        aggregateType: "stock_move",
-        aggregateId: move.id,
-        payload: {
-          stockMoveId: move.id,
-          itemId: dto.itemId,
-          warehouseId: dto.warehouseId,
-          quantity: dto.quantity,
-        },
-      });
-      await this.audit.record(tx, {
+      const { move } = await this.applyStockMoveInTx(tx, {
         tenantId,
         actorUserId,
-        action: "inventory.stock.moved",
-        entityType: "stock_move",
-        entityId: move.id,
-        after: { itemId: dto.itemId, quantity: dto.quantity },
+        itemId: dto.itemId,
+        warehouseId: dto.warehouseId,
+        quantity: dto.quantity,
+        unitCostMinor: BigInt(dto.unitCostMinor ?? "0"),
+        currency: dto.currency ?? "USD",
+        referenceType: dto.referenceType,
+        referenceId: dto.referenceId,
       });
       return move;
     });

@@ -16,6 +16,11 @@ export class CreateItemDto {
   @IsOptional()
   @IsString()
   uom?: string;
+
+  @ApiProperty({ required: false, description: "Opening weighted-average cost, integer minor units (string)" })
+  @IsOptional()
+  @Matches(/^\d+$/)
+  avgCostMinor?: string;
 }
 
 export class CreateWarehouseDto {
