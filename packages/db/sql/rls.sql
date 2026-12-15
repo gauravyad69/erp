@@ -11,8 +11,8 @@ BEGIN
     CREATE ROLE erp_app LOGIN PASSWORD 'erp' NOSUPERUSER;
   END IF;
 END $$;
-GRANT USAGE ON SCHEMA kernel, accounting, inventory, sales, purchasing, payments, hr TO erp_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA kernel, accounting, inventory, sales, purchasing, payments, hr TO erp_app;
+GRANT USAGE ON SCHEMA kernel, accounting, inventory, sales, purchasing, payments, hr, banking, assets, mfg TO erp_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA kernel, accounting, inventory, sales, purchasing, payments, hr, banking, assets, mfg TO erp_app;
 
 DO $$
 DECLARE
@@ -29,7 +29,12 @@ BEGIN
       ('sales','invoices'),('sales','invoice_lines'),
       ('purchasing','suppliers'),('purchasing','purchase_bills'),('purchasing','purchase_bill_lines'),
       ('payments','payments'),('payments','payment_allocations'),
-      ('kernel','notifications'),('hr','employees'),('hr','payroll_runs'),('hr','payroll_lines')
+      ('kernel','notifications'),('hr','employees'),('hr','payroll_runs'),('hr','payroll_lines'),
+      ('inventory','delivery_orders'),('inventory','delivery_lines'),
+      ('purchasing','purchase_orders'),('purchasing','purchase_order_lines'),
+      ('banking','bank_accounts'),('banking','statement_lines'),
+      ('accounting','tax_codes'),('assets','assets'),
+      ('mfg','boms'),('mfg','bom_lines'),('mfg','work_orders'),('mfg','work_order_lines')
     ) AS v(sch, tbl)
   LOOP
     EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', t.sch, t.tbl);

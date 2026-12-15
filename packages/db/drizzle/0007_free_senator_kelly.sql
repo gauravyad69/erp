@@ -1,0 +1,1 @@
+ALTER TABLE "sales"."invoice_lines" ADD COLUMN "delivered_quantity" numeric(19, 4) DEFAULT '0' NOT NULL;

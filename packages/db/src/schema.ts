@@ -207,6 +207,21 @@ export const accounts = accounting.table(
   },
   (t) => [unique("accounts_tenant_code_unique").on(t.tenantId, t.code)],
 );
+export const taxCodes = accounting.table(
+  "tax_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    ratePercent: numeric("rate_percent", { precision: 9, scale: 4 }).notNull(),
+    salesAccountId: uuid("sales_account_id").references(() => accounts.id),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("tax_codes_tenant_code_unique").on(t.tenantId, t.code)],
+);
+
 export const journalEntries = accounting.table(
   "journal_entries",
   {
@@ -332,6 +347,43 @@ export const stockMoves = inventory.table(
   ],
 );
 
+export const deliveryOrders = inventory.table(
+  "delivery_orders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    number: text("number"),
+    type: text("type").notNull(),
+    referenceType: text("reference_type").notNull().default("none"),
+    referenceId: uuid("reference_id"),
+    status: text("status").notNull().default("posted"),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("delivery_orders_type_check", sql`${t.type} in ('inbound', 'outbound')`),
+    check("delivery_orders_ref_check", sql`${t.referenceType} in ('none', 'sales_order', 'purchase_order')`),
+    index("delivery_orders_tenant_ref_idx").on(t.tenantId, t.referenceType, t.referenceId),
+  ],
+);
+
+export const deliveryLines = inventory.table(
+  "delivery_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    deliveryId: uuid("delivery_id").notNull().references(() => deliveryOrders.id),
+    itemId: uuid("item_id").notNull().references(() => items.id),
+    warehouseId: uuid("warehouse_id").notNull().references(() => warehouses.id),
+    quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
+    unitCostMinor: bigint("unit_cost_minor", { mode: "bigint" }).notNull().default(sql`0`),
+  },
+  (t) => [
+    index("delivery_lines_delivery_idx").on(t.deliveryId),
+    check("delivery_lines_qty_positive_check", sql`${t.quantity} > 0`),
+  ],
+);
+
 /* ------------------------------------------------------------------ */
 /* sales schema                                                        */
 /* ------------------------------------------------------------------ */
@@ -387,8 +439,11 @@ export const salesOrderLines = sales.table(
     tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
     orderId: uuid("order_id").notNull().references(() => salesOrders.id),
     accountId: uuid("account_id").notNull().references(() => accounts.id),
+    itemId: uuid("item_id").references(() => items.id),
+    warehouseId: uuid("warehouse_id").references(() => warehouses.id),
     description: text("description").notNull().default(""),
     quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
+    deliveredQuantity: numeric("delivered_quantity", { precision: 19, scale: 4 }).notNull().default("0"),
     unitPriceMinor: bigint("unit_price_minor", { mode: "bigint" }).notNull(),
     lineTotalMinor: bigint("line_total_minor", { mode: "bigint" }).notNull(),
   },
@@ -434,6 +489,8 @@ export const invoiceLines = sales.table(
     itemId: uuid("item_id").references(() => items.id),
     warehouseId: uuid("warehouse_id").references(() => warehouses.id),
     taxRatePercent: numeric("tax_rate_percent", { precision: 9, scale: 4 }).notNull().default("0"),
+    taxCodeId: uuid("tax_code_id").references(() => taxCodes.id),
+    deliveredQuantity: numeric("delivered_quantity", { precision: 19, scale: 4 }).notNull().default("0"),
     description: text("description").notNull().default(""),
     quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
     unitPriceMinor: bigint("unit_price_minor", { mode: "bigint" }).notNull(),
@@ -605,13 +662,14 @@ export const payrollRuns = hr.table(
     tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
     periodCode: text("period_code").notNull(),
     status: text("status").notNull().default("draft"),
+    journalEntryId: uuid("journal_entry_id").references(() => journalEntries.id),
     memo: text("memo").notNull().default(""),
     createdBy: uuid("created_by").references(() => users.id),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     unique("payroll_runs_tenant_period_unique").on(t.tenantId, t.periodCode),
-    check("payroll_runs_status_check", sql`${t.status} in ('draft', 'void')`),
+    check("payroll_runs_status_check", sql`${t.status} in ('draft', 'posted', 'void')`),
   ],
 );
 
@@ -630,6 +688,196 @@ export const payrollLines = hr.table(
     unique("payroll_lines_run_employee_unique").on(t.runId, t.employeeId),
     check("payroll_lines_amounts_check", sql`${t.grossMinor} >= 0 and ${t.deductionsMinor} >= 0 and ${t.netMinor} >= 0`),
   ],
+);
+
+export const purchaseOrderStatusEnum = purchasing.enum("purchase_order_status", [
+  "draft",
+  "confirmed",
+  "received",
+  "cancelled",
+]);
+
+export const purchaseOrders = purchasing.table(
+  "purchase_orders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    number: text("number").notNull(),
+    supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
+    status: purchaseOrderStatusEnum("status").notNull().default("draft"),
+    currency: text("currency").notNull().default("USD"),
+    fxRate: numeric("fx_rate", { precision: 19, scale: 8 }),
+    totalMinor: bigint("total_minor", { mode: "bigint" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("purchase_orders_tenant_number_unique").on(t.tenantId, t.number),
+    index("purchase_orders_tenant_supplier_idx").on(t.tenantId, t.supplierId),
+  ],
+);
+
+export const purchaseOrderLines = purchasing.table(
+  "purchase_order_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    orderId: uuid("order_id").notNull().references(() => purchaseOrders.id),
+    itemId: uuid("item_id").references(() => items.id),
+    description: text("description").notNull().default(""),
+    quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
+    receivedQuantity: numeric("received_quantity", { precision: 19, scale: 4 }).notNull().default("0"),
+    unitPriceMinor: bigint("unit_price_minor", { mode: "bigint" }).notNull(),
+    lineTotalMinor: bigint("line_total_minor", { mode: "bigint" }).notNull(),
+  },
+  (t) => [index("purchase_order_lines_order_idx").on(t.orderId)],
+);
+
+/* ------------------------------------------------------------------ */
+/* banking schema                                                      */
+/* ------------------------------------------------------------------ */
+export const banking = pgSchema("banking");
+
+export const bankAccounts = banking.table(
+  "bank_accounts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    glAccountId: uuid("gl_account_id").notNull().references(() => accounts.id),
+    currency: text("currency").notNull().default("USD"),
+    openingBalanceMinor: bigint("opening_balance_minor", { mode: "bigint" }).notNull().default(sql`0`),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("bank_accounts_tenant_code_unique").on(t.tenantId, t.code)],
+);
+
+export const statementLines = banking.table(
+  "statement_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    bankAccountId: uuid("bank_account_id").notNull().references(() => bankAccounts.id),
+    txnDate: date("txn_date").notNull(),
+    description: text("description").notNull().default(""),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    reference: text("reference"),
+    matchedPaymentId: uuid("matched_payment_id").references(() => payments.id),
+    matchedJournalId: uuid("matched_journal_id").references(() => journalEntries.id),
+    matchedAt: timestamp("matched_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("statement_lines_bank_date_idx").on(t.bankAccountId, t.txnDate),
+    check("statement_lines_amount_nonzero_check", sql`${t.amountMinor} <> 0`),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
+/* assets schema                                                       */
+/* ------------------------------------------------------------------ */
+export const assetsSchema = pgSchema("assets");
+
+export const assets = assetsSchema.table(
+  "assets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    assetAccountId: uuid("asset_account_id").notNull().references(() => accounts.id),
+    accumulatedAccountId: uuid("accumulated_account_id").notNull().references(() => accounts.id),
+    depreciationAccountId: uuid("depreciation_account_id").notNull().references(() => accounts.id),
+    costMinor: bigint("cost_minor", { mode: "bigint" }).notNull(),
+    salvageMinor: bigint("salvage_minor", { mode: "bigint" }).notNull().default(sql`0`),
+    depreciatedMinor: bigint("depreciated_minor", { mode: "bigint" }).notNull().default(sql`0`),
+    usefulLifeMonths: integer("useful_life_months").notNull(),
+    acquisitionDate: date("acquisition_date").notNull(),
+    currency: text("currency").notNull().default("USD"),
+    status: text("status").notNull().default("active"),
+    capitalizationJournalId: uuid("capitalization_journal_id").references(() => journalEntries.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("assets_tenant_code_unique").on(t.tenantId, t.code),
+    check("assets_status_check", sql`${t.status} in ('active', 'disposed')`),
+    check("assets_cost_check", sql`${t.costMinor} > 0 and ${t.salvageMinor} >= 0 and ${t.salvageMinor} <= ${t.costMinor} and ${t.usefulLifeMonths} > 0`),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
+/* manufacturing schema                                                */
+/* ------------------------------------------------------------------ */
+export const mfg = pgSchema("mfg");
+
+export const boms = mfg.table(
+  "boms",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    code: text("code").notNull(),
+    finishedItemId: uuid("finished_item_id").notNull().references(() => items.id),
+    outputQuantity: numeric("output_quantity", { precision: 19, scale: 4 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("boms_tenant_code_unique").on(t.tenantId, t.code),
+    check("boms_output_positive_check", sql`${t.outputQuantity} > 0`),
+  ],
+);
+
+export const bomLines = mfg.table(
+  "bom_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    bomId: uuid("bom_id").notNull().references(() => boms.id),
+    componentItemId: uuid("component_item_id").notNull().references(() => items.id),
+    warehouseId: uuid("warehouse_id").references(() => warehouses.id),
+    quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
+  },
+  (t) => [
+    index("bom_lines_bom_idx").on(t.bomId),
+    check("bom_lines_qty_positive_check", sql`${t.quantity} > 0`),
+  ],
+);
+
+export const workOrders = mfg.table(
+  "work_orders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    number: text("number").notNull(),
+    bomId: uuid("bom_id").notNull().references(() => boms.id),
+    finishedItemId: uuid("finished_item_id").notNull().references(() => items.id),
+    warehouseId: uuid("warehouse_id").notNull().references(() => warehouses.id),
+    outputQuantity: numeric("output_quantity", { precision: 19, scale: 4 }).notNull(),
+    status: text("status").notNull().default("draft"),
+    journalEntryId: uuid("journal_entry_id").references(() => journalEntries.id),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("work_orders_tenant_number_unique").on(t.tenantId, t.number),
+    check("work_orders_status_check", sql`${t.status} in ('draft', 'in_progress', 'completed', 'cancelled')`),
+    check("work_orders_output_positive_check", sql`${t.outputQuantity} > 0`),
+  ],
+);
+
+export const workOrderLines = mfg.table(
+  "work_order_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    workOrderId: uuid("work_order_id").notNull().references(() => workOrders.id),
+    itemId: uuid("item_id").notNull().references(() => items.id),
+    warehouseId: uuid("warehouse_id").notNull().references(() => warehouses.id),
+    quantity: numeric("quantity", { precision: 19, scale: 4 }).notNull(),
+    unitCostMinor: bigint("unit_cost_minor", { mode: "bigint" }).notNull().default(sql`0`),
+  },
+  (t) => [index("work_order_lines_wo_idx").on(t.workOrderId)],
 );
 
 /** Tenant-owned tables that need RLS policies (see sql/rls.sql). */
@@ -657,6 +905,18 @@ export const TENANT_TABLES: Array<{ schema: string; table: string }> = [
   { schema: "payments", table: "payments" },
   { schema: "payments", table: "payment_allocations" },
   { schema: "kernel", table: "notifications" },
+  { schema: "inventory", table: "delivery_orders" },
+  { schema: "inventory", table: "delivery_lines" },
+  { schema: "accounting", table: "tax_codes" },
+  { schema: "assets", table: "assets" },
+  { schema: "mfg", table: "boms" },
+  { schema: "mfg", table: "bom_lines" },
+  { schema: "mfg", table: "work_orders" },
+  { schema: "mfg", table: "work_order_lines" },
+  { schema: "banking", table: "bank_accounts" },
+  { schema: "banking", table: "statement_lines" },
+  { schema: "purchasing", table: "purchase_orders" },
+  { schema: "purchasing", table: "purchase_order_lines" },
   { schema: "hr", table: "employees" },
   { schema: "hr", table: "payroll_runs" },
   { schema: "hr", table: "payroll_lines" },
@@ -692,5 +952,17 @@ export const schema = {
   employees,
   payrollRuns,
   payrollLines,
+  deliveryOrders,
+  deliveryLines,
+  purchaseOrders,
+  purchaseOrderLines,
+  bankAccounts,
+  statementLines,
+  taxCodes,
+  assets,
+  boms,
+  bomLines,
+  workOrders,
+  workOrderLines,
 };
 export type Schema = typeof schema;

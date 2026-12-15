@@ -20,6 +20,8 @@ export const SEED_ACCOUNTS: Array<{
   { code: "1010", name: "Cash", type: "asset" },
   { code: "1100", name: "Accounts Receivable", type: "asset" },
   { code: "1200", name: "Inventory", type: "asset" },
+  { code: "1500", name: "Fixed Assets", type: "asset" },
+  { code: "1510", name: "Accumulated Depreciation", type: "asset" },
   { code: "2000", name: "Accounts Payable", type: "liability" },
   { code: "2100", name: "Tax Payable", type: "liability" },
   { code: "3000", name: "Opening Balance Equity", type: "equity" },
@@ -28,6 +30,7 @@ export const SEED_ACCOUNTS: Array<{
   { code: "4900", name: "Other Income", type: "income" },
   { code: "5000", name: "Cost of Goods Sold", type: "expense" },
   { code: "5100", name: "Operating Expenses", type: "expense" },
+  { code: "5200", name: "Salaries Expense", type: "expense" },
 ];
 
 export interface SeedResult {
