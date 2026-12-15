@@ -30,11 +30,29 @@ export interface PostInTxInput {
   actorUserId: string;
   postingDate: string;
   currency: string;
+  /** Base-currency per 1 unit of `currency` (decimal string, 8dp). Required when currency != tenant base. */
+  fxRate?: string;
   memo: string;
   sourceModule?: string;
   sourceType?: string;
   sourceId?: string;
   lines: PostLineInput[];
+}
+
+const RATE_SCALE = 100_000_000n; // 10^8
+
+/** Parse a positive fx-rate decimal string to scaled bigint (10^8). */
+function parseRateScaled(rate: string): bigint {
+  const m = /^(\d+)(?:\.(\d{1,8}))?$/.exec(rate.trim());
+  if (!m) throw new DomainError("VALIDATION", `Invalid fxRate: ${rate}`);
+  const frac = (m[2] ?? "").padEnd(8, "0");
+  return BigInt(m[1] ?? "0") * RATE_SCALE + BigInt(frac || "0");
+}
+
+function divRoundHalfUp(num: bigint, den: bigint): bigint {
+  const q = num / den;
+  const r = num % den;
+  return r * 2n >= den ? q + 1n : q;
 }
 
 /**
@@ -162,12 +180,10 @@ export class AccountingService {
     }));
   }
 
-  private validateLines(lines: PostLineInput[]): void {
+  private validateLineShape(lines: PostLineInput[]): void {
     if (lines.length < 2) {
       throw new DomainError("VALIDATION", "A journal needs at least 2 lines");
     }
-    let debits = 0n;
-    let credits = 0n;
     for (const line of lines) {
       if (line.debitMinor < 0n || line.creditMinor < 0n) {
         throw new DomainError("VALIDATION", "Line amounts must be non-negative");
@@ -175,6 +191,14 @@ export class AccountingService {
       if ((line.debitMinor > 0n) === (line.creditMinor > 0n)) {
         throw new DomainError("VALIDATION", "Each line needs exactly one of debit/credit > 0");
       }
+    }
+  }
+
+  private validateLines(lines: PostLineInput[]): void {
+    this.validateLineShape(lines);
+    let debits = 0n;
+    let credits = 0n;
+    for (const line of lines) {
       debits += line.debitMinor;
       credits += line.creditMinor;
     }
@@ -186,6 +210,82 @@ export class AccountingService {
     }
   }
 
+  /**
+   * Resolve FX. Same-currency journals report in transaction amounts.
+   * Foreign journals require fxRate; balance is then enforced on converted
+   * reporting amounts (rounding dust resolved here at posting time).
+   */
+  private async resolveFx(
+    tx: Tx,
+    tenantId: string,
+    currency: string,
+    fxRate?: string,
+  ): Promise<{ baseCurrency: string; rateScaled: bigint | null }> {
+    const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
+    const baseCurrency = (tenant?.baseCurrency ?? "USD").toUpperCase();
+    const cur = currency.toUpperCase();
+    if (cur === baseCurrency) {
+      if (fxRate && parseRateScaled(fxRate) !== RATE_SCALE) {
+        throw new DomainError("VALIDATION", "fxRate must be 1 for base-currency journals");
+      }
+      return { baseCurrency, rateScaled: null };
+    }
+    if (!fxRate) {
+      throw new DomainError("VALIDATION", `fxRate is required for ${cur} journals (tenant base ${baseCurrency})`);
+    }
+    const rateScaled = parseRateScaled(fxRate);
+    if (rateScaled <= 0n) throw new DomainError("VALIDATION", "fxRate must be positive");
+    return { baseCurrency, rateScaled };
+  }
+
+  /** Reporting amounts per line; in FX mode also enforces reporting balance with posting-time rounding resolution. */
+  private reportingLines(
+    lines: PostLineInput[],
+    rateScaled: bigint | null,
+  ): Array<{ debitReportingMinor: bigint; creditReportingMinor: bigint }> {
+    if (!rateScaled) {
+      return lines.map((l) => ({ debitReportingMinor: l.debitMinor, creditReportingMinor: l.creditMinor }));
+    }
+    let txDebits = 0n;
+    let txCredits = 0n;
+    for (const l of lines) {
+      txDebits += l.debitMinor;
+      txCredits += l.creditMinor;
+    }
+    const txDiff = txDebits - txCredits;
+    const tolerance = BigInt(lines.length * 2);
+    if (txDiff > tolerance || txDiff < -tolerance) {
+      throw new DomainError(
+        "UNBALANCED_JOURNAL",
+        `Foreign-currency journal is unbalanced beyond rounding dust: debits ${txDebits} != credits ${txCredits}`,
+      );
+    }
+    const rep = lines.map((l) => ({
+      debitReportingMinor: divRoundHalfUp(l.debitMinor * rateScaled, RATE_SCALE),
+      creditReportingMinor: divRoundHalfUp(l.creditMinor * rateScaled, RATE_SCALE),
+    }));
+    let diff = rep.reduce((s, r) => s + r.debitReportingMinor, 0n) - rep.reduce((s, r) => s + r.creditReportingMinor, 0n);
+    if (diff !== 0n) {
+      // Resolve rounding dust on debit lines at posting time (never in reports).
+      const sorted = [...rep].sort((a, b) => (a.debitReportingMinor > b.debitReportingMinor ? -1 : 1));
+      for (const entry of sorted) {
+        if (diff === 0n) break;
+        if (diff > 0n) {
+          const take = entry.debitReportingMinor < diff ? entry.debitReportingMinor : diff;
+          entry.debitReportingMinor -= take;
+          diff -= take;
+        } else {
+          entry.debitReportingMinor -= diff; // diff negative: add |diff|
+          diff = 0n;
+        }
+      }
+      if (diff !== 0n) {
+        throw new DomainError("UNBALANCED_JOURNAL", "Journal reporting amounts do not balance after FX conversion");
+      }
+    }
+    return rep;
+  }
+
   private async assertAccountsPostable(tx: Tx, tenantId: string, lines: PostLineInput[]): Promise<void> {
     for (const line of lines) {
       const acct = await this.getAccountByIdInTx(tx, tenantId, line.accountId);
@@ -195,13 +295,11 @@ export class AccountingService {
     }
   }
 
+  /** Manual journals are single-currency base only (no fxRate on drafts). */
   private async assertBaseCurrency(tx: Tx, tenantId: string, currency: string): Promise<void> {
-    const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
-    if (tenant && tenant.baseCurrency !== currency.toUpperCase()) {
-      throw new DomainError(
-        "VALIDATION",
-        `Journals post in tenant base currency ${tenant.baseCurrency} (FX not supported yet); got ${currency}`,
-      );
+    const fx = await this.resolveFx(tx, tenantId, currency);
+    if (fx.rateScaled !== null) {
+      throw new DomainError("VALIDATION", "Manual journals must be in tenant base currency");
     }
   }
 
@@ -231,8 +329,13 @@ export class AccountingService {
     journalId: string,
     currency: string,
     lines: PostLineInput[],
+    opts?: {
+      fxRate: string | null;
+      reporting: Array<{ debitReportingMinor: bigint; creditReportingMinor: bigint }>;
+    },
   ): Promise<void> {
-    for (const line of lines) {
+    for (const [i, line] of lines.entries()) {
+      const rep = opts?.reporting[i] ?? { debitReportingMinor: line.debitMinor, creditReportingMinor: line.creditMinor };
       await tx.insert(journalLines).values({
         tenantId,
         journalId,
@@ -240,6 +343,9 @@ export class AccountingService {
         debitMinor: line.debitMinor,
         creditMinor: line.creditMinor,
         currency: currency.toUpperCase(),
+        fxRate: opts?.fxRate ?? null,
+        debitReportingMinor: rep.debitReportingMinor,
+        creditReportingMinor: rep.creditReportingMinor,
         description: line.description ?? "",
       });
     }
@@ -332,10 +438,11 @@ export class AccountingService {
    * via the DB unique index — replay attempts fail with CONFLICT.
    */
   async postInTx(tx: Tx, input: PostInTxInput) {
-    this.validateLines(input.lines);
+    this.validateLineShape(input.lines);
     await this.assertPeriodOpen(tx, input.tenantId, input.postingDate);
     await this.assertAccountsPostable(tx, input.tenantId, input.lines);
-    await this.assertBaseCurrency(tx, input.tenantId, input.currency);
+    const fx = await this.resolveFx(tx, input.tenantId, input.currency, input.fxRate);
+    const reporting = this.reportingLines(input.lines, fx.rateScaled);
 
     const number = await this.numbering.next(tx, input.tenantId, "JV");
     const [journal] = await tx
@@ -358,7 +465,10 @@ export class AccountingService {
         throw new DomainError("CONFLICT", "Journal already posted for this source document");
       });
     if (!journal) throw new Error("journal insert failed");
-    await this.insertLines(tx, input.tenantId, journal.id, input.currency, input.lines);
+    await this.insertLines(tx, input.tenantId, journal.id, input.currency, input.lines, {
+      fxRate: fx.rateScaled ? (input.fxRate ?? null) : null,
+      reporting,
+    });
     return journal;
   }
 
@@ -407,6 +517,13 @@ export class AccountingService {
         creditMinor: l.debitMinor,
         description: l.description,
       })),
+      {
+        fxRate: lines[0]?.fxRate ?? null,
+        reporting: lines.map((l) => ({
+          debitReportingMinor: l.fxRate ? l.creditReportingMinor : l.creditMinor,
+          creditReportingMinor: l.fxRate ? l.debitReportingMinor : l.debitMinor,
+        })),
+      },
     );
     await tx
       .update(journalEntries)
@@ -447,8 +564,8 @@ export class AccountingService {
           accountId: accounts.id,
           code: accounts.code,
           name: accounts.name,
-          debitMinor: sql<string | null>`sum(${journalLines.debitMinor})`,
-          creditMinor: sql<string | null>`sum(${journalLines.creditMinor})`,
+          debitMinor: sql<string | null>`sum(case when ${journalLines.fxRate} is not null then ${journalLines.debitReportingMinor} else ${journalLines.debitMinor} end)`,
+          creditMinor: sql<string | null>`sum(case when ${journalLines.fxRate} is not null then ${journalLines.creditReportingMinor} else ${journalLines.creditMinor} end)`,
         })
         .from(accounts)
         .leftJoin(
