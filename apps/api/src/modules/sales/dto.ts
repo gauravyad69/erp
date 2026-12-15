@@ -49,6 +49,12 @@ export class InvoiceLineDto {
   @IsOptional()
   @IsString()
   warehouseId?: string;
+
+  @ApiProperty({ required: false, example: "10", description: "Tax rate percent for this line (sales invoices)" })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+(\.\d{1,4})?$/, { message: "taxRatePercent must be a decimal string" })
+  taxRatePercent?: string;
 }
 
 export class CreateInvoiceDto {
@@ -77,6 +83,12 @@ export class CreateInvoiceDto {
   @IsOptional()
   @IsDateString()
   dueDate?: string;
+
+  @ApiProperty({ required: false, description: "FX rate (base per 1 unit of currency) when currency != tenant base currency" })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+(\.\d{1,8})?$/, { message: "fxRate must be a positive decimal string" })
+  fxRate?: string;
 
   @ApiProperty({ required: false, default: false, description: "Create as draft instead of issuing" })
   @IsOptional()

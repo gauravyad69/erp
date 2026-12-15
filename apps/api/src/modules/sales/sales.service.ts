@@ -7,6 +7,7 @@ import {
   invoices,
   salesOrderLines,
   salesOrders,
+  tenants,
   withTenant,
   type DbLike,
   type Tx,
@@ -24,6 +25,19 @@ function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+/** Tax for a line: round-half-up(netMinor * ratePercent / 100), in minor units. */
+export function taxForLine(lineTotalMinor: bigint, taxRatePercent: string): bigint {
+  const m = /^(\d+)(?:\.(\d{1,4}))?$/.exec(taxRatePercent.trim());
+  if (!m) throw new DomainError("VALIDATION", `Invalid taxRatePercent: ${taxRatePercent}`);
+  const scaled = BigInt(m[1] ?? "0") * 10000n + BigInt((m[2] ?? "").padEnd(4, "0") || "0");
+  if (scaled === 0n) return 0n;
+  const den = 100n * 10000n;
+  const num = lineTotalMinor * scaled;
+  const q = num / den;
+  const r = num % den;
+  return r * 2n >= den ? q + 1n : q;
+}
+
 interface ResolvedLine {
   accountId: string;
   accountCode: string;
@@ -33,6 +47,8 @@ interface ResolvedLine {
   lineTotalMinor: bigint;
   itemId: string | null;
   warehouseId: string | null;
+  taxRatePercent: string;
+  taxMinor: bigint;
 }
 
 /**
@@ -83,6 +99,7 @@ export class SalesService {
         itemId = line.itemId;
         warehouseId = line.warehouseId;
       }
+      const taxRatePercent = line.taxRatePercent ?? "0";
       out.push({
         accountId: acct.id,
         accountCode: acct.code,
@@ -92,6 +109,8 @@ export class SalesService {
         lineTotalMinor: total.minor,
         itemId,
         warehouseId,
+        taxRatePercent,
+        taxMinor: taxForLine(total.minor, taxRatePercent),
       });
     }
     return out;
@@ -114,6 +133,10 @@ export class SalesService {
       lines: Array<{ itemId: string | null; warehouseId: string | null; quantity: string }>;
     },
   ): Promise<string | null> {
+    // Inventory is valued in tenant base currency; COGS always posts in base
+    // even when the invoice itself is foreign-currency.
+    const [tenantRow] = await tx.select().from(tenants).where(eq(tenants.id, input.tenantId));
+    const baseCurrency = (tenantRow?.baseCurrency ?? "USD").toUpperCase();
     let totalCogs = 0n;
     for (const line of input.lines) {
       if (!line.itemId || !line.warehouseId) continue;
@@ -124,11 +147,11 @@ export class SalesService {
         warehouseId: line.warehouseId,
         quantity: line.quantity.startsWith("-") ? line.quantity : `-${line.quantity}`,
         unitCostMinor: 0n,
-        currency: input.currency,
+        currency: baseCurrency,
         referenceType: "sales.invoice",
         referenceId: input.invoiceId,
       });
-      const cogs = mulDecimalByMoney(line.quantity, Money.ofMinor(unitCostMinor, input.currency));
+      const cogs = mulDecimalByMoney(line.quantity, Money.ofMinor(unitCostMinor, baseCurrency));
       totalCogs += cogs.minor;
     }
     if (totalCogs <= 0n) return null;
@@ -138,7 +161,7 @@ export class SalesService {
       tenantId: input.tenantId,
       actorUserId: input.actorUserId,
       postingDate: input.postingDate,
-      currency: input.currency,
+      currency: baseCurrency,
       memo: `COGS ${input.invoiceNumber ?? input.invoiceId}`,
       sourceModule: "sales",
       sourceType: "invoice_cogs",
@@ -187,8 +210,10 @@ export class SalesService {
     return withTenant(this.db, tenantId, async (tx) => {
       const customer = await this.resolveCustomer(tx, tenantId, dto);
       const lines = await this.resolveLines(tx, tenantId, currency, dto.lines);
-      const totalMinor = lines.reduce((sum, l) => sum + l.lineTotalMinor, 0n);
-      if (totalMinor <= 0n) throw new DomainError("VALIDATION", "Invoice total must be > 0");
+      const netTotalMinor = lines.reduce((sum, l) => sum + l.lineTotalMinor, 0n);
+      const taxTotalMinor = lines.reduce((sum, l) => sum + l.taxMinor, 0n);
+      const totalMinor = netTotalMinor + taxTotalMinor; // tax-inclusive
+      if (netTotalMinor <= 0n) throw new DomainError("VALIDATION", "Invoice total must be > 0");
 
       const [invoice] = await tx
         .insert(invoices)
@@ -198,6 +223,8 @@ export class SalesService {
           customerName: customer.name,
           currency,
           totalMinor,
+          taxTotalMinor,
+          fxRate: dto.fxRate ?? null,
           status: dto.draft ? "draft" : "posted",
           postingDate: dto.draft ? null : postingDate,
           dueDate: dto.draft ? (dto.dueDate ?? null) : (dto.dueDate ?? null),
@@ -215,6 +242,7 @@ export class SalesService {
           accountId: line.accountId,
           itemId: line.itemId,
           warehouseId: line.warehouseId,
+          taxRatePercent: line.taxRatePercent,
           description: line.description,
           quantity: line.quantity,
           unitPriceMinor: line.unitPriceMinor,
@@ -224,11 +252,16 @@ export class SalesService {
 
       if (!dto.draft) {
         const ar = await this.accounting.getAccountByCodeInTx(tx, tenantId, "1100");
+        const taxAccountId =
+          taxTotalMinor > 0n
+            ? (await this.accounting.getAccountByCodeInTx(tx, tenantId, "2100")).id
+            : null;
         const journal = await this.accounting.postInTx(tx, {
           tenantId,
           actorUserId,
           postingDate,
           currency,
+          fxRate: dto.fxRate,
           memo: `Invoice ${invoice.number}`,
           sourceModule: "sales",
           sourceType: "invoice",
@@ -241,6 +274,9 @@ export class SalesService {
               creditMinor: l.lineTotalMinor,
               description: l.description,
             })),
+            ...(taxAccountId && taxTotalMinor > 0n
+              ? [{ accountId: taxAccountId, debitMinor: 0n, creditMinor: taxTotalMinor, description: "Output tax" }]
+              : []),
           ],
         });
         const cogsJournalId = await this.postCogsInTx(tx, {
@@ -301,11 +337,15 @@ export class SalesService {
       const lines = await tx.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, invoiceId));
       const ar = await this.accounting.getAccountByCodeInTx(tx, tenantId, "1100");
       const number = await this.numbering.next(tx, tenantId, "INV");
+      const taxTotalMinor = lines.reduce((s, l) => s + taxForLine(l.lineTotalMinor, l.taxRatePercent ?? "0"), 0n);
+      const taxAccountId =
+        taxTotalMinor > 0n ? (await this.accounting.getAccountByCodeInTx(tx, tenantId, "2100")).id : null;
       const journal = await this.accounting.postInTx(tx, {
         tenantId,
         actorUserId,
         postingDate: date,
         currency: invoice.currency,
+        fxRate: invoice.fxRate ?? undefined,
         memo: `Invoice ${number}`,
         sourceModule: "sales",
         sourceType: "invoice",
@@ -318,6 +358,9 @@ export class SalesService {
             creditMinor: l.lineTotalMinor,
             description: l.description,
           })),
+          ...(taxAccountId && taxTotalMinor > 0n
+            ? [{ accountId: taxAccountId, debitMinor: 0n, creditMinor: taxTotalMinor, description: "Output tax" }]
+            : []),
         ],
       });
       const cogsJournalId = await this.postCogsInTx(tx, {
@@ -614,8 +657,10 @@ export class SalesService {
 
   private toInvoiceView(
     inv: typeof invoices.$inferSelect,
-    lines?: Array<{ accountId: string; itemId?: string | null; warehouseId?: string | null; description: string; quantity: string; unitPriceMinor: bigint; lineTotalMinor: bigint }>,
+    lines?: Array<{ accountId: string; itemId?: string | null; warehouseId?: string | null; taxRatePercent?: string; taxMinor?: bigint; description: string; quantity: string; unitPriceMinor: bigint; lineTotalMinor: bigint }>,
   ) {
+    const taxTotalMinor = inv.taxTotalMinor ?? (lines ? lines.reduce((s, l) => s + (l.taxMinor ?? taxForLine(l.lineTotalMinor, l.taxRatePercent ?? "0")), 0n) : 0n);
+    const netTotalMinor = inv.totalMinor - taxTotalMinor;
     return {
       id: inv.id,
       number: inv.number,
@@ -625,23 +670,34 @@ export class SalesService {
       currency: inv.currency,
       totalMinor: inv.totalMinor.toString(),
       total: Money.ofMinor(inv.totalMinor, inv.currency).toDecimalString(),
+      taxTotalMinor: taxTotalMinor.toString(),
+      taxTotal: Money.ofMinor(taxTotalMinor, inv.currency).toDecimalString(),
+      netTotalMinor: netTotalMinor.toString(),
+      netTotal: Money.ofMinor(netTotalMinor, inv.currency).toDecimalString(),
       journalEntryId: inv.journalEntryId,
       dueDate: inv.dueDate,
       postingDate: inv.postingDate,
       createdAt: inv.createdAt,
       ...(lines
         ? {
-            lines: lines.map((l) => ({
-              accountId: l.accountId,
-              itemId: l.itemId ?? null,
-              warehouseId: l.warehouseId ?? null,
-              description: l.description,
-              quantity: l.quantity,
-              unitPriceMinor: l.unitPriceMinor.toString(),
-              unitPrice: Money.ofMinor(l.unitPriceMinor, inv.currency).toDecimalString(),
-              lineTotalMinor: l.lineTotalMinor.toString(),
-              lineTotal: Money.ofMinor(l.lineTotalMinor, inv.currency).toDecimalString(),
-            })),
+            lines: lines.map((l) => {
+              const taxRatePercent = l.taxRatePercent ?? "0";
+              const taxMinor = l.taxMinor ?? taxForLine(l.lineTotalMinor, taxRatePercent);
+              return {
+                accountId: l.accountId,
+                itemId: l.itemId ?? null,
+                warehouseId: l.warehouseId ?? null,
+                taxRatePercent,
+                taxMinor: taxMinor.toString(),
+                taxAmount: Money.ofMinor(taxMinor, inv.currency).toDecimalString(),
+                description: l.description,
+                quantity: l.quantity,
+                unitPriceMinor: l.unitPriceMinor.toString(),
+                unitPrice: Money.ofMinor(l.unitPriceMinor, inv.currency).toDecimalString(),
+                lineTotalMinor: l.lineTotalMinor.toString(),
+                lineTotal: Money.ofMinor(l.lineTotalMinor, inv.currency).toDecimalString(),
+              };
+            }),
           }
         : {}),
     };
