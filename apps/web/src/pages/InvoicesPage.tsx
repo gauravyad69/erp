@@ -1,9 +1,15 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createInvoice, getInvoices, getItems, getWarehouses } from '../api';
+import { createInvoice, getInvoices, getItems, getTaxCodes, getWarehouses } from '../api';
 import type { InvoiceLineInput } from '../api';
 import { formatDecimalString } from '../lib/money';
+
+/** Trim insignificant trailing zeros from a percent string ("10.0000" -> "10"). */
+function formatRatePercent(ratePercent: string): string {
+  if (!ratePercent.includes('.')) return ratePercent;
+  return ratePercent.replace(/\.?0+$/, '');
+}
 
 const EMPTY_LINE: InvoiceLineInput = {
   description: '',
@@ -13,6 +19,7 @@ const EMPTY_LINE: InvoiceLineInput = {
   itemId: '',
   warehouseId: '',
   taxRatePercent: '',
+  taxCodeId: '',
 };
 
 export default function InvoicesPage() {
@@ -27,6 +34,7 @@ export default function InvoicesPage() {
   });
   const itemsQuery = useQuery({ queryKey: ['items'], queryFn: getItems });
   const warehousesQuery = useQuery({ queryKey: ['warehouses'], queryFn: getWarehouses });
+  const taxCodesQuery = useQuery({ queryKey: ['tax-codes'], queryFn: getTaxCodes });
 
   const mutation = useMutation({
     mutationFn: createInvoice,
@@ -67,6 +75,7 @@ export default function InvoicesPage() {
         ...(line.taxRatePercent?.trim()
           ? { taxRatePercent: line.taxRatePercent.trim() }
           : {}),
+        ...(line.taxCodeId ? { taxCodeId: line.taxCodeId } : {}),
       })),
     });
   }
@@ -169,6 +178,24 @@ export default function InvoicesPage() {
                     value={line.taxRatePercent ?? ''}
                     onChange={(event) => updateLine(index, { taxRatePercent: event.target.value })}
                   />
+                </label>
+                <label className="field field-inline" htmlFor={`line-taxcode-${index}`}>
+                  <span className="field-label">Tax code</span>
+                  <select
+                    id={`line-taxcode-${index}`}
+                    className="input"
+                    value={line.taxCodeId ?? ''}
+                    onChange={(event) => updateLine(index, { taxCodeId: event.target.value })}
+                  >
+                    <option value="">— none —</option>
+                    {(taxCodesQuery.data ?? [])
+                      .filter((taxCode) => taxCode.isActive !== false)
+                      .map((taxCode) => (
+                        <option key={taxCode.id} value={taxCode.id}>
+                          {taxCode.code} · {taxCode.name} ({formatRatePercent(taxCode.ratePercent)}%)
+                        </option>
+                      ))}
+                  </select>
                 </label>
                 <label className="field field-inline" htmlFor={`line-account-${index}`}>
                   <span className="field-label">Account code</span>

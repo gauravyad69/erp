@@ -8,8 +8,26 @@ import InvoicesPage from './pages/InvoicesPage';
 import PaymentsPage from './pages/PaymentsPage';
 import JournalsPage from './pages/JournalsPage';
 import HrPage from './pages/HrPage';
+import MembersPage from './pages/MembersPage';
+import NotificationsPage from './pages/NotificationsPage';
+import AuditPage from './pages/AuditPage';
+import ReportsPage from './pages/ReportsPage';
+import BankingPage from './pages/BankingPage';
+import AssetsPage from './pages/AssetsPage';
 
-type Route = 'dashboard' | 'accounts' | 'invoices' | 'payments' | 'journals' | 'hr';
+type Route =
+  | 'dashboard'
+  | 'accounts'
+  | 'invoices'
+  | 'payments'
+  | 'journals'
+  | 'hr'
+  | 'members'
+  | 'notifications'
+  | 'audit'
+  | 'reports'
+  | 'banking'
+  | 'assets';
 
 const NAV_ITEMS: { route: Route; label: string }[] = [
   { route: 'dashboard', label: 'Dashboard' },
@@ -18,6 +36,12 @@ const NAV_ITEMS: { route: Route; label: string }[] = [
   { route: 'payments', label: 'Payments' },
   { route: 'journals', label: 'Journals' },
   { route: 'hr', label: 'HR' },
+  { route: 'members', label: 'Members' },
+  { route: 'notifications', label: 'Notifications' },
+  { route: 'audit', label: 'Audit' },
+  { route: 'reports', label: 'Reports' },
+  { route: 'banking', label: 'Banking' },
+  { route: 'assets', label: 'Assets' },
 ];
 
 export default function App() {
@@ -82,6 +106,12 @@ export default function App() {
         {route === 'payments' ? <PaymentsPage /> : null}
         {route === 'journals' ? <JournalsPage /> : null}
         {route === 'hr' ? <HrPage /> : null}
+        {route === 'members' ? <MembersPage /> : null}
+        {route === 'notifications' ? <NotificationsPage /> : null}
+        {route === 'audit' ? <AuditPage /> : null}
+        {route === 'reports' ? <ReportsPage /> : null}
+        {route === 'banking' ? <BankingPage /> : null}
+        {route === 'assets' ? <AssetsPage /> : null}
       </main>
     </div>
   );
