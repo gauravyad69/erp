@@ -31,8 +31,10 @@ accounting periods, trial balance. See ADR 0003 for rationale.
   `memo`, `source_*` (module/type/id, nullable for manual journals),
   `reverses_journal_id` (nullable), `posted_by`, `posted_at`, lines[].
 - **Journal line**: `account_id`, exactly one of debit/credit non-zero,
-  `amount_minor` (positive), `currency`, reporting `amount_minor` +
-  `currency` after FX, optional dimensions (e.g. department/cost center).
+  transaction `amount_minor` (positive) + `currency` (document currency);
+  for non-base-currency documents also `fxRate` and reporting
+  `amount_minor` + `currency` after conversion (see FX). Optional
+  dimensions (e.g. department/cost center).
 - **Period**: `accounting_periods` per tenant: `starts_on`, `ends_on`,
   `status` ∈ `open | closed | locked`.
 
@@ -48,6 +50,29 @@ Posting (`accounting.journal.post`) is a single transaction that:
 3. Sets `status = posted`, `posted_by/at`. From here the journal is immutable.
 4. If the journal came from a source event, the write happens in the same
    transaction as consuming that event (outbox idempotency, ADR 0004).
+
+## Tax (sales invoices only, v1)
+
+- Sales invoice lines carry `tax_rate_percent`. Line tax =
+  round-half-up(net × rate/100) in minor units.
+- The invoice `totalMinor` is **tax-inclusive** (gross); `taxTotalMinor` is
+  the sum of the line taxes. Revenue is recognised per line at net.
+- Posting: Dr accounts receivable (gross), Cr revenue per line (net), and
+  Cr tax payable (account `2100`) when total tax > 0.
+- Scope v1: sales invoices only — purchase bills and sales orders are
+  untaxed.
+
+## FX
+
+- Non-base-currency documents carry `fxRate`: base currency per 1 foreign
+  unit, 8 decimal places.
+- Journal lines store transaction amounts in the document currency plus
+  reporting amounts converted at `fxRate` (round-half-up). Reporting
+  amounts are what must balance.
+- Any rounding delta from conversion is resolved **at posting, on the
+  largest line** — never in reports (see Trial balance).
+- The trial balance aggregates reporting amounts.
+- COGS journals always post in the tenant base currency.
 
 ## Reversal
 
@@ -73,9 +98,9 @@ Posting (`accounting.journal.post`) is a single transaction that:
 
 ## Trial balance
 
-- Aggregates **posted** journal lines per account over a period range
-  (or as-of a date): total debits, total credits, net balance by account
-  normal balance.
+- Aggregates **posted** journal lines' **reporting amounts** per account
+  over a period range (or as-of a date): total debits, total credits, net
+  balance by account normal balance.
 - By construction total debits == total credits; a trial balance that does
   not balance indicates a bug/corruption, never a rounding adjustment.
   Rounding differences are resolved at posting time, never by plugging
@@ -85,10 +110,15 @@ Posting (`accounting.journal.post`) is a single transaction that:
 ## Reference flows
 
 - Sales invoice issued → outbox `sales.invoice.issued.v1` → accounting posts
-  Dr accounts-receivable / Cr revenue (+ Dr/Cr tax payable when applicable).
-  Item-linked lines additionally stock out at the item's weighted-average
-  cost (maintained on stock-in moves) and post Dr COGS / Cr inventory in the
-  same transaction; voiding the invoice restocks and reverses both journals.
+  Dr accounts-receivable (gross, tax-inclusive `totalMinor`) / Cr revenue
+  per line (net) / Cr tax payable (`2100`) when line tax (`tax_rate_percent`,
+  round-half-up) totals > 0. Non-base-currency invoices carry `fxRate`
+  (8dp): lines store transaction amounts plus reporting amounts converted
+  at the rate, with any rounding delta resolved at posting on the largest
+  line. Item-linked lines additionally stock out at the item's
+  weighted-average cost (maintained on stock-in moves) and post Dr COGS /
+  Cr inventory in the same transaction — COGS always in tenant base
+  currency; voiding the invoice restocks and reverses both journals.
 - Purchase bill received → Dr expense/asset / Cr accounts-payable.
 - Customer receipt allocated to invoice(s) → Dr cash/bank / Cr accounts-receivable; invoice settles `posted → partially_paid → paid` by allocated total.
 - Supplier payment allocated to bill(s) → Dr accounts-payable / Cr cash/bank; bill settles likewise. Voiding a payment reverses its journal and de-allocates.

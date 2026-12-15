@@ -21,9 +21,9 @@ Web dev server: `pnpm dev:web`. Full check: `pnpm verify`
 ## Architecture summary
 
 - **Modular monolith** — one deployable NestJS API partitioned into business
-  modules (`kernel`, `accounting`, `inventory`, `sales`, `purchasing`, `hr`,
-  `platform`), communicating through public services and transactional
-  outbox events. See `docs/adr/0001-modular-monolith.md`.
+  modules (`kernel`, `accounting`, `inventory`, `sales`, `purchasing`,
+  `payments`, `hr`, `platform`), communicating through public services and
+  transactional outbox events. See `docs/adr/0001-modular-monolith.md`.
 - **Multi-tenant PostgreSQL** — every tenant table carries `tenant_id` and is
   protected by row-level security; tenant context is derived from verified
   membership, never trusted from the client. See
@@ -39,14 +39,14 @@ Web dev server: `pnpm dev:web`. Full check: `pnpm verify`
 
 | Module       | Responsibility                                                       |
 | ------------ | -------------------------------------------------------------------- |
-| `kernel`     | Tenancy, users/memberships, auth, permissions registry, audit        |
+| `kernel`     | Tenancy, users/memberships, auth (refresh tokens), permissions, audit |
 | `accounting` | Chart of accounts, journal posting/reversal, periods, trial balance  |
 | `inventory`  | Items, warehouses, stock movements, weighted-average costing         |
-| `sales`      | Customers, sales invoices (+ COGS on item lines); emits `sales.invoice.issued.v1` |
+| `sales`      | Customers, sales invoices (+ COGS on item lines, tax); emits `sales.invoice.issued.v1` |
 | `purchasing` | Suppliers, purchase orders/bills                                     |
 | `payments`   | Receipts/supplier payments allocated to invoices/bills; settlement   |
-| `hr`         | Employees and payroll inputs                                         |
-| `platform`   | Outbox relay, jobs, configuration, health                            |
+| `hr`         | Employees (ABAC-scoped reads) and payroll inputs (prepared only, no GL posting in v1) |
+| `platform`   | Outbox relay/consumers, notifications, jobs, configuration, health   |
 
 `packages/core` holds shared primitives (`Money`, errors). `packages/db`
 holds the Drizzle schema, migrations, and seed (@erp/db).
@@ -56,16 +56,37 @@ holds the Drizzle schema, migrations, and seed (@erp/db).
 1. Sales issues an invoice (draft → issued) in a transaction that also writes
    an outbox event `sales.invoice.issued.v1`.
 2. Accounting consumes it and posts a balanced journal in the current open
-   period: debit accounts receivable, credit revenue (and tax payable when
-   tax applies). Replays are deduped by a unique source-event constraint.
-3. The trial balance aggregates posted journal lines per account; total
-   debits equal total credits by construction, queryable per tenant/period.
+   period: Dr accounts receivable (gross — `totalMinor` is tax-inclusive),
+   Cr revenue per line (net), Cr tax payable (`2100`) when line tax
+   (`tax_rate_percent`, round-half-up) totals > 0. Non-base-currency
+   documents carry `fxRate` (8dp): journal lines store transaction amounts
+   plus reporting amounts converted at the rate, rounding delta resolved
+   at posting on the largest line. Replays are deduped by a unique
+   source-event constraint.
+3. The trial balance aggregates posted journal lines' **reporting amounts** per
+   account; total debits equal total credits by construction, queryable
+   per tenant/period.
 4. A customer receipt allocated to the invoice posts Dr cash / Cr accounts
    receivable and settles it (`posted → partially_paid → paid`); item-linked
    lines stock out at weighted-average cost with a Dr COGS / Cr inventory
-   journal in the same transaction.
+   journal in the same transaction (COGS always in tenant base currency).
 
 A wrong posting is fixed by posting a reversal journal — never by editing.
+
+## More endpoints & features
+
+- **Auth:** 15-minute access JWTs; login returns an opaque refresh token
+  (SHA-256 hash stored server-side). `POST /auth/refresh` rotates it —
+  reusing a revoked token revokes all the user's refresh tokens (`401`) —
+  and `POST /auth/logout` revokes it. Login is limited to 5 attempts/min
+  per IP + email (`429 RATE_LIMITED`).
+- **Outbox consumers:** handlers per event type, exponential-backoff retry,
+  dead-lettered after 5 failed attempts. Platform notifications are
+  created for `sales.invoice.issued.v1` and `payments.receipt.recorded.v1`;
+  `GET /notifications` requires `platform.notification.read`.
+- **HR:** employees and payroll inputs (prepared only — no GL posting in
+  v1). `hr`/`admin`/`owner` read all employees; a linked user reads only
+  their own record (others `404`).
 
 ## Tech stack
 

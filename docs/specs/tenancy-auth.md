@@ -33,20 +33,40 @@ permissions. See ADR 0002 for RLS rationale. Companion: `docs/specs/ledger.md`,
   + membership + effective permissions. Unauthenticated or tenant-less
   requests can only reach auth endpoints; tenant data requires a tenant.
 
+## Authentication & sessions
+
+- **Access token:** JWT with a 15-minute TTL.
+- **Refresh tokens:** login returns a `refreshToken` — an opaque token whose
+  SHA-256 hash only is stored server-side in `kernel.refresh_tokens` (global,
+  like `users`: no `tenant_id`/RLS), with expiry, revocation, and rotation
+  state. The plaintext token is never stored.
+- **Rotation:** `POST /auth/refresh` rotates the presented token — the old
+  token is revoked and its `replaced_by` link points at the successor — and
+  issues a new access + refresh token pair. Memberships are re-read from the
+  DB at refresh time, so the new access token's permissions reflect current
+  roles, not those at login.
+- **Theft detection:** reuse of an already-revoked refresh token revokes
+  **all** of the user's refresh tokens and returns `401`.
+- **Logout:** `POST /auth/logout` revokes the presented refresh token.
+- **Login rate limit:** 5 attempts/minute per IP + email, in-process (v1);
+  excess attempts return `429 RATE_LIMITED`.
+
 ## RBAC + ABAC
 
 Authorization = **RBAC** (role → permission grants) checked against a
 required permission, refined by **ABAC** (attributes of principal, resource,
 and environment). Deny by default: no matching grant ⇒ deny.
 
-- **RBAC:** roles are tenant-scoped (e.g. `admin`, `accountant`, `sales`,
-  `viewer`). A permission check passes only if the membership's role grants
-  the permission string. Tenant `admin` is the only role that manages
-  members/roles; it still cannot exceed hard rules below.
+- **RBAC:** roles are tenant-scoped (e.g. `owner`, `admin`, `accountant`,
+  `sales`, `hr`, `viewer`). A permission check passes only if the
+  membership's role grants the permission string. Tenant `admin` is the only
+  role that manages members/roles; it still cannot exceed hard rules below.
 - **ABAC examples:** posting denied into a `closed`/`locked` period
-  (resource attribute); HR records visible only to same-employee or `hr`
-  role; journal posting allowed only when the period is open *and* the
-  principal holds `accounting.journal.post` in this tenant.
+  (resource attribute); journal posting allowed only when the period is open
+  *and* the principal holds `accounting.journal.post` in this tenant.
+- **Employees (ABAC):** `hr`, `admin`, and `owner` roles read all employee
+  records. A user linked to an employee record reads only their own record;
+  other employees' records return `404`.
 - **Hard rules ABAC/RBAC cannot override:** tenant isolation (RLS), posted-
   journal immutability, balanced posting, suspended-tenant write denial.
 - Enforcement points: API guard (authentication + permission) at the
@@ -78,11 +98,15 @@ use; unregistered strings fail checks/tests.
 | `payments.payment.void`       | Void a payment (reversing journal + de-allocate) |
 | `payments.payment.read`       | Read payments and open documents                 |
 | `hr.employee.read`            | Read employee records (ABAC-scoped)              |
+| `hr.employee.manage`          | Create/edit employee records                     |
 | `hr.payroll.prepare`          | Prepare payroll inputs                           |
 | `platform.audit.read`         | Read audit trail                                 |
+| `platform.notification.read`  | Read platform notifications                      |
 
 Extend by adding rows here **and** to the registry in code, in the same PR.
 Role→permission seed data must be generated from the registry, not hand-listed.
+Payroll runs (`hr.payroll.prepare`) are prepared inputs only in v1 — they
+post nothing to the GL.
 
 ## Audit
 

@@ -55,12 +55,14 @@ One error shape for all failures:
 ```
 
 - `code`: stable, machine-readable (`VALIDATION_FAILED`, `UNAUTHORIZED`,
-  `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `PERIOD_CLOSED`, `UNBALANCED_JOURNAL`).
+  `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `PERIOD_CLOSED`, `UNBALANCED_JOURNAL`,
+  `RATE_LIMITED`).
 - Status mapping: `400` malformed/invalid input, `401` unauthenticated,
   `403` authenticated but not authorized (incl. non-member tenant),
   `404` not found **or not visible in this tenant** (never reveal other
   tenants' existence), `409` conflict/idempotency-mismatch/stale state,
   `422` semantically invalid (unbalanced journal, closed period),
+  `429` rate limited (login: 5 attempts/minute per IP + email),
   `500` unexpected (message generic; details server-side only).
 - No stack traces, SQL, or secrets in responses. `requestId` correlates
   logs.
@@ -84,7 +86,18 @@ One error shape for all failures:
 ## Auth header expectations
 
 - `Authorization: Bearer <token>` on all but auth/health endpoints.
+  Access tokens last 15 minutes; `POST /auth/refresh` rotates the refresh
+  token (reuse of a revoked token → `401` and all the user's refresh tokens
+  revoked), and `POST /auth/logout` revokes it — see
+  `docs/specs/tenancy-auth.md`.
 - `403` vs `401`: expired/missing token → `401`; valid token lacking the
   permission or membership → `403`.
 - See `docs/specs/tenancy-auth.md` for the permission model behind the
   `403`s.
+
+## Platform notifications
+
+- Outbox consumers create notifications (`kernel.notifications`) for
+  `sales.invoice.issued.v1` and `payments.receipt.recorded.v1`.
+  `GET /notifications` (permission `platform.notification.read`) lists the
+  tenant's notifications with the standard cursor pagination above.
