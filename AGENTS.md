@@ -25,6 +25,7 @@ Modules live in `apps/api/src/modules/` and are the only unit of change (below).
 | inventory    | Items, warehouses, stock movements, valuation inputs                 |
 | sales        | Customers, sales invoices/orders; emits `sales.invoice.issued`       |
 | purchasing   | Suppliers, purchase orders/bills; emits purchasing events            |
+| payments     | Receipts/payments + allocations to invoices/bills; posts via accounting, settles docs via owner services |
 | hr           | Employees, payroll inputs (no ledger posting except via accounting)  |
 | platform     | Outbox infra, jobs, cross-cutting config, health/readiness            |
 

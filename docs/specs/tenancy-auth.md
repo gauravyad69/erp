@@ -74,6 +74,9 @@ use; unregistered strings fail checks/tests.
 | `purchasing.bill.create`      | Create purchase bills/orders                     |
 | `purchasing.bill.post`        | Post purchase bills to ledger (via outbox)       |
 | `inventory.stock.move`        | Record stock movements                           |
+| `payments.payment.create`     | Record customer receipts / supplier payments     |
+| `payments.payment.void`       | Void a payment (reversing journal + de-allocate) |
+| `payments.payment.read`       | Read payments and open documents                 |
 | `hr.employee.read`            | Read employee records (ABAC-scoped)              |
 | `hr.payroll.prepare`          | Prepare payroll inputs                           |
 | `platform.audit.read`         | Read audit trail                                 |

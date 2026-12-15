@@ -87,4 +87,6 @@ Posting (`accounting.journal.post`) is a single transaction that:
 - Sales invoice issued → outbox `sales.invoice.issued.v1` → accounting posts
   Dr accounts-receivable / Cr revenue (+ Dr/Cr tax payable when applicable).
 - Purchase bill received → Dr expense/asset / Cr accounts-payable.
+- Customer receipt allocated to invoice(s) → Dr cash/bank / Cr accounts-receivable; invoice settles `posted → partially_paid → paid` by allocated total.
+- Supplier payment allocated to bill(s) → Dr accounts-payable / Cr cash/bank; bill settles likewise. Voiding a payment reverses its journal and de-allocates.
 - Manual journal → draft → review → post (four-eyes via `posted_by` audit).
