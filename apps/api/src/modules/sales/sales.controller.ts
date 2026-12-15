@@ -2,7 +2,7 @@ import { Body, Controller, ForbiddenException, Get, Param, Post, Query } from "@
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import { IsDateString, IsOptional } from "class-validator";
 import { SalesService } from "./sales.service.js";
-import { CreateInvoiceDto, CreateSalesOrderDto } from "./dto.js";
+import { ConvertOrderDto, CreateInvoiceDto, CreateSalesOrderDto, DeliverOrderDto } from "./dto.js";
 import { CurrentPrincipal, RequireIdempotency, RequirePermission } from "../kernel/decorators.js";
 import { PERMISSIONS } from "../kernel/permissions.js";
 import type { Principal } from "../kernel/types.js";
@@ -73,6 +73,22 @@ export class SalesController {
     return this.sales.voidInvoice(tenantOf(principal), principal.userId, id, dto.postingDate);
   }
 
+  @Get("tax-report")
+  @RequirePermission(PERMISSIONS.salesInvoiceRead)
+  @ApiOperation({ summary: "Output tax totals by rate for a period range" })
+  taxReport(
+    @CurrentPrincipal() principal: Principal,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+  ) {
+    const year = new Date().getUTCFullYear();
+    return this.sales.taxReport(
+      tenantOf(principal),
+      from ?? `${year}-01-01`,
+      to ?? new Date().toISOString().slice(0, 10),
+    );
+  }
+
   @Get("ar-aging")
   @RequirePermission(PERMISSIONS.salesInvoiceRead)
   @ApiOperation({ summary: "Accounts receivable aging buckets" })
@@ -92,6 +108,37 @@ export class SalesController {
   @ApiOperation({ summary: "List sales orders" })
   listOrders(@CurrentPrincipal() principal: Principal, @Query("limit") limit?: string) {
     return this.sales.listSalesOrders(tenantOf(principal), Number(limit ?? "50") || 50);
+  }
+
+  @Get("orders/:id")
+  @RequirePermission(PERMISSIONS.salesInvoiceRead)
+  @ApiOperation({ summary: "Get sales order with lines (incl. delivered quantities)" })
+  getOrder(@CurrentPrincipal() principal: Principal, @Param("id") id: string) {
+    return this.sales.getSalesOrder(tenantOf(principal), id);
+  }
+
+  @Post("orders/:id/invoice")
+  @RequirePermission(PERMISSIONS.salesInvoiceIssue)
+  @RequireIdempotency()
+  @ApiOperation({ summary: "Convert a confirmed sales order into an invoice" })
+  convertOrder(
+    @CurrentPrincipal() principal: Principal,
+    @Param("id") id: string,
+    @Body() dto: ConvertOrderDto,
+  ) {
+    return this.sales.convertOrderToInvoice(tenantOf(principal), principal.userId, id, dto);
+  }
+
+  @Post("orders/:id/deliver")
+  @RequirePermission(PERMISSIONS.inventoryStockMove)
+  @RequireIdempotency()
+  @ApiOperation({ summary: "Deliver (stock out) part/all of a confirmed sales order" })
+  deliverOrder(
+    @CurrentPrincipal() principal: Principal,
+    @Param("id") id: string,
+    @Body() dto: DeliverOrderDto,
+  ) {
+    return this.sales.deliverSalesOrder(tenantOf(principal), principal.userId, id, dto.lines);
   }
 
   @Post("orders/:id/confirm")

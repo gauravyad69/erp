@@ -55,6 +55,11 @@ export class InvoiceLineDto {
   @IsString()
   @Matches(/^\d+(\.\d{1,4})?$/, { message: "taxRatePercent must be a decimal string" })
   taxRatePercent?: string;
+
+  @ApiProperty({ required: false, description: "Tax code id; when set, rate and tax GL account come from the tax code (wins over taxRatePercent)" })
+  @IsOptional()
+  @IsString()
+  taxCodeId?: string;
 }
 
 export class CreateInvoiceDto {
@@ -101,6 +106,40 @@ export class CreateInvoiceDto {
   @ValidateNested({ each: true })
   @Type(() => InvoiceLineDto)
   lines!: InvoiceLineDto[];
+}
+
+export class ConvertOrderDto {
+  @IsOptional()
+  @IsDateString()
+  postingDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  dueDate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  draft?: boolean;
+}
+
+export class OrderDeliveryLineDto {
+  @IsString()
+  orderLineId!: string;
+
+  @IsString()
+  warehouseId!: string;
+
+  @IsString()
+  @Matches(/^\d+(\.\d+)?$/)
+  quantity!: string;
+}
+
+export class DeliverOrderDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => OrderDeliveryLineDto)
+  lines!: OrderDeliveryLineDto[];
 }
 
 export class CreateSalesOrderDto {
