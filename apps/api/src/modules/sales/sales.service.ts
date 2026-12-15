@@ -13,6 +13,7 @@ import {
 } from "@erp/db";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { AccountingService } from "../accounting/accounting.service.js";
+import { InventoryService } from "../inventory/inventory.service.js";
 import { AuditService } from "../kernel/audit.service.js";
 import { NumberingService } from "../kernel/numbering.service.js";
 import { OutboxService } from "../kernel/outbox.service.js";
@@ -30,6 +31,8 @@ interface ResolvedLine {
   quantity: string;
   unitPriceMinor: bigint;
   lineTotalMinor: bigint;
+  itemId: string | null;
+  warehouseId: string | null;
 }
 
 /**
@@ -43,6 +46,7 @@ export class SalesService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DbLike,
     private readonly accounting: AccountingService,
+    private readonly inventory: InventoryService,
     private readonly numbering: NumberingService,
     private readonly outbox: OutboxService,
     private readonly audit: AuditService,
@@ -68,6 +72,17 @@ export class SalesService {
         line.quantity,
         Money.ofMinor(unitPriceMinor, currency),
       );
+      let itemId: string | null = null;
+      let warehouseId: string | null = null;
+      if (line.itemId) {
+        if (!line.warehouseId) {
+          throw new DomainError("VALIDATION", "warehouseId is required when itemId is set");
+        }
+        await this.inventory.getItemInTx(tx, tenantId, line.itemId);
+        await this.inventory.getWarehouseInTx(tx, tenantId, line.warehouseId);
+        itemId = line.itemId;
+        warehouseId = line.warehouseId;
+      }
       out.push({
         accountId: acct.id,
         accountCode: acct.code,
@@ -75,9 +90,65 @@ export class SalesService {
         quantity: line.quantity,
         unitPriceMinor,
         lineTotalMinor: total.minor,
+        itemId,
+        warehouseId,
       });
     }
     return out;
+  }
+
+  /**
+   * Stock out item-linked lines at weighted-average cost and post COGS
+   * (Dr 5000 / Cr 1200) in the caller's transaction. Returns the COGS
+   * journal id, or null when no item lines carry cost.
+   */
+  private async postCogsInTx(
+    tx: Tx,
+    input: {
+      tenantId: string;
+      actorUserId: string;
+      invoiceId: string;
+      invoiceNumber: string | null;
+      currency: string;
+      postingDate: string;
+      lines: Array<{ itemId: string | null; warehouseId: string | null; quantity: string }>;
+    },
+  ): Promise<string | null> {
+    let totalCogs = 0n;
+    for (const line of input.lines) {
+      if (!line.itemId || !line.warehouseId) continue;
+      const { unitCostMinor } = await this.inventory.applyStockMoveInTx(tx, {
+        tenantId: input.tenantId,
+        actorUserId: input.actorUserId,
+        itemId: line.itemId,
+        warehouseId: line.warehouseId,
+        quantity: line.quantity.startsWith("-") ? line.quantity : `-${line.quantity}`,
+        unitCostMinor: 0n,
+        currency: input.currency,
+        referenceType: "sales.invoice",
+        referenceId: input.invoiceId,
+      });
+      const cogs = mulDecimalByMoney(line.quantity, Money.ofMinor(unitCostMinor, input.currency));
+      totalCogs += cogs.minor;
+    }
+    if (totalCogs <= 0n) return null;
+    const cogsAccount = await this.accounting.getAccountByCodeInTx(tx, input.tenantId, "5000");
+    const inventoryAccount = await this.accounting.getAccountByCodeInTx(tx, input.tenantId, "1200");
+    const journal = await this.accounting.postInTx(tx, {
+      tenantId: input.tenantId,
+      actorUserId: input.actorUserId,
+      postingDate: input.postingDate,
+      currency: input.currency,
+      memo: `COGS ${input.invoiceNumber ?? input.invoiceId}`,
+      sourceModule: "sales",
+      sourceType: "invoice_cogs",
+      sourceId: input.invoiceId,
+      lines: [
+        { accountId: cogsAccount.id, debitMinor: totalCogs, creditMinor: 0n, description: "Cost of goods sold" },
+        { accountId: inventoryAccount.id, debitMinor: 0n, creditMinor: totalCogs, description: "Inventory relieved" },
+      ],
+    });
+    return journal.id;
   }
 
   private async resolveCustomer(
@@ -142,6 +213,8 @@ export class SalesService {
           tenantId,
           invoiceId: invoice.id,
           accountId: line.accountId,
+          itemId: line.itemId,
+          warehouseId: line.warehouseId,
           description: line.description,
           quantity: line.quantity,
           unitPriceMinor: line.unitPriceMinor,
@@ -170,9 +243,18 @@ export class SalesService {
             })),
           ],
         });
+        const cogsJournalId = await this.postCogsInTx(tx, {
+          tenantId,
+          actorUserId,
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.number,
+          currency,
+          postingDate,
+          lines,
+        });
         await tx
           .update(invoices)
-          .set({ journalEntryId: journal.id })
+          .set({ journalEntryId: journal.id, cogsJournalEntryId: cogsJournalId })
           .where(eq(invoices.id, invoice.id));
         await this.outbox.emit(tx, {
           tenantId,
@@ -197,6 +279,7 @@ export class SalesService {
           after: { number: invoice.number, totalMinor: totalMinor.toString(), currency },
         });
         invoice.journalEntryId = journal.id;
+        invoice.cogsJournalEntryId = cogsJournalId;
       }
       return this.toInvoiceView(invoice, lines);
     });
@@ -237,9 +320,25 @@ export class SalesService {
           })),
         ],
       });
+      const cogsJournalId = await this.postCogsInTx(tx, {
+        tenantId,
+        actorUserId,
+        invoiceId: invoice.id,
+        invoiceNumber: number,
+        currency: invoice.currency,
+        postingDate: date,
+        lines,
+      });
       const [updated] = await tx
         .update(invoices)
-        .set({ status: "posted", number, journalEntryId: journal.id, postingDate: date, postedAt: new Date() })
+        .set({
+          status: "posted",
+          number,
+          journalEntryId: journal.id,
+          cogsJournalEntryId: cogsJournalId,
+          postingDate: date,
+          postedAt: new Date(),
+        })
         .where(eq(invoices.id, invoiceId))
         .returning();
       await this.outbox.emit(tx, {
@@ -259,6 +358,8 @@ export class SalesService {
       });
       const viewLines = lines.map((l) => ({
         accountId: l.accountId,
+        itemId: l.itemId,
+        warehouseId: l.warehouseId,
         description: l.description,
         quantity: l.quantity,
         unitPriceMinor: l.unitPriceMinor,
@@ -287,6 +388,35 @@ export class SalesService {
         postingDate: date,
         memo: `Void invoice ${invoice.number}`,
       });
+      if (invoice.cogsJournalEntryId) {
+        // Restock item lines at current average cost, then reverse COGS.
+        const cogsLines = await tx
+          .select()
+          .from(invoiceLines)
+          .where(eq(invoiceLines.invoiceId, invoiceId));
+        for (const line of cogsLines) {
+          if (!line.itemId || !line.warehouseId) continue;
+          const item = await this.inventory.getItemInTx(tx, tenantId, line.itemId);
+          await this.inventory.applyStockMoveInTx(tx, {
+            tenantId,
+            actorUserId,
+            itemId: line.itemId,
+            warehouseId: line.warehouseId,
+            quantity: line.quantity,
+            unitCostMinor: item.avgCostMinor,
+            currency: invoice.currency,
+            referenceType: "sales.invoice.void",
+            referenceId: invoiceId,
+          });
+        }
+        await this.accounting.reverseInTx(tx, {
+          tenantId,
+          actorUserId,
+          journalId: invoice.cogsJournalEntryId,
+          postingDate: date,
+          memo: `Void COGS ${invoice.number}`,
+        });
+      }
       const [updated] = await tx
         .update(invoices)
         .set({ status: "void" })
@@ -484,7 +614,7 @@ export class SalesService {
 
   private toInvoiceView(
     inv: typeof invoices.$inferSelect,
-    lines?: Array<{ accountId: string; description: string; quantity: string; unitPriceMinor: bigint; lineTotalMinor: bigint }>,
+    lines?: Array<{ accountId: string; itemId?: string | null; warehouseId?: string | null; description: string; quantity: string; unitPriceMinor: bigint; lineTotalMinor: bigint }>,
   ) {
     return {
       id: inv.id,
@@ -503,6 +633,8 @@ export class SalesService {
         ? {
             lines: lines.map((l) => ({
               accountId: l.accountId,
+              itemId: l.itemId ?? null,
+              warehouseId: l.warehouseId ?? null,
               description: l.description,
               quantity: l.quantity,
               unitPriceMinor: l.unitPriceMinor.toString(),

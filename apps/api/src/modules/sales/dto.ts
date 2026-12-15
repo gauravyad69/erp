@@ -39,6 +39,16 @@ export class InvoiceLineDto {
   @ApiProperty({ example: "4000", description: "Revenue account code" })
   @IsString()
   accountCode!: string;
+
+  @ApiProperty({ required: false, description: "Inventory item id; when set, issuing stocks out and posts COGS" })
+  @IsOptional()
+  @IsString()
+  itemId?: string;
+
+  @ApiProperty({ required: false, description: "Warehouse id to stock out from (required with itemId)" })
+  @IsOptional()
+  @IsString()
+  warehouseId?: string;
 }
 
 export class CreateInvoiceDto {
