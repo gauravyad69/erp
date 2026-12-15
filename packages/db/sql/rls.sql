@@ -11,8 +11,8 @@ BEGIN
     CREATE ROLE erp_app LOGIN PASSWORD 'erp' NOSUPERUSER;
   END IF;
 END $$;
-GRANT USAGE ON SCHEMA kernel, accounting, inventory, sales, purchasing TO erp_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA kernel, accounting, inventory, sales, purchasing TO erp_app;
+GRANT USAGE ON SCHEMA kernel, accounting, inventory, sales, purchasing, payments TO erp_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA kernel, accounting, inventory, sales, purchasing, payments TO erp_app;
 
 DO $$
 DECLARE
@@ -27,7 +27,8 @@ BEGIN
       ('inventory','items'),('inventory','warehouses'),('inventory','stock_moves'),
       ('sales','customers'),('sales','sales_orders'),('sales','sales_order_lines'),
       ('sales','invoices'),('sales','invoice_lines'),
-      ('purchasing','suppliers'),('purchasing','purchase_bills'),('purchasing','purchase_bill_lines')
+      ('purchasing','suppliers'),('purchasing','purchase_bills'),('purchasing','purchase_bill_lines'),
+      ('payments','payments'),('payments','payment_allocations')
     ) AS v(sch, tbl)
   LOOP
     EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', t.sch, t.tbl);

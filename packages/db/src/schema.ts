@@ -289,6 +289,7 @@ export const stockMoves = inventory.table(
 export const invoiceStatusEnum = sales.enum("invoice_status", [
   "draft",
   "posted",
+  "partially_paid",
   "paid",
   "void",
 ]);
@@ -392,6 +393,7 @@ export const invoiceLines = sales.table(
 export const billStatusEnum = purchasing.enum("bill_status", [
   "draft",
   "posted",
+  "partially_paid",
   "paid",
   "void",
 ]);
@@ -449,6 +451,71 @@ export const purchaseBillLines = purchasing.table(
   (t) => [index("purchase_bill_lines_bill_idx").on(t.billId)],
 );
 
+/* ------------------------------------------------------------------ */
+/* payments schema                                                     */
+/* ------------------------------------------------------------------ */
+export const paymentsSchema = pgSchema("payments");
+
+export const paymentDirectionEnum = paymentsSchema.enum("payment_direction", [
+  "receipt",
+  "payment",
+]);
+export const paymentStatusEnum = paymentsSchema.enum("payment_status", [
+  "posted",
+  "void",
+]);
+
+export const payments = paymentsSchema.table(
+  "payments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    direction: paymentDirectionEnum("direction").notNull(),
+    counterpartyType: text("counterparty_type").notNull(),
+    counterpartyId: uuid("counterparty_id"),
+    counterpartyName: text("counterparty_name").notNull(),
+    accountId: uuid("account_id").notNull().references(() => accounts.id),
+    currency: text("currency").notNull().default("USD"),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    paymentDate: date("payment_date").notNull(),
+    method: text("method").notNull().default("bank_transfer"),
+    reference: text("reference"),
+    memo: text("memo").notNull().default(""),
+    status: paymentStatusEnum("status").notNull().default("posted"),
+    journalEntryId: uuid("journal_entry_id").references(() => journalEntries.id),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    postedAt: timestamp("posted_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("payments_tenant_direction_idx").on(t.tenantId, t.direction, t.paymentDate),
+    check("payments_amount_positive_check", sql`${t.amountMinor} > 0`),
+  ],
+);
+
+export const paymentAllocations = paymentsSchema.table(
+  "payment_allocations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    paymentId: uuid("payment_id").notNull().references(() => payments.id),
+    invoiceId: uuid("invoice_id"),
+    billId: uuid("bill_id"),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("payment_allocations_payment_idx").on(t.paymentId),
+    index("payment_allocations_invoice_idx").on(t.invoiceId),
+    index("payment_allocations_bill_idx").on(t.billId),
+    check("payment_allocations_amount_positive_check", sql`${t.amountMinor} > 0`),
+    check(
+      "payment_allocations_exactly_one_doc_check",
+      sql`(${t.invoiceId} is not null) <> (${t.billId} is not null)`,
+    ),
+  ],
+);
+
 /** Tenant-owned tables that need RLS policies (see sql/rls.sql). */
 export const TENANT_TABLES: Array<{ schema: string; table: string }> = [
   { schema: "kernel", table: "memberships" },
@@ -471,6 +538,8 @@ export const TENANT_TABLES: Array<{ schema: string; table: string }> = [
   { schema: "purchasing", table: "suppliers" },
   { schema: "purchasing", table: "purchase_bills" },
   { schema: "purchasing", table: "purchase_bill_lines" },
+  { schema: "payments", table: "payments" },
+  { schema: "payments", table: "payment_allocations" },
 ];
 
 export const schema = {
@@ -496,5 +565,7 @@ export const schema = {
   suppliers,
   purchaseBills,
   purchaseBillLines,
+  payments,
+  paymentAllocations,
 };
 export type Schema = typeof schema;
