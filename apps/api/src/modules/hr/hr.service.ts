@@ -5,12 +5,15 @@ import {
   employees,
   payrollLines,
   payrollRuns,
+  tenants,
   withTenant,
   type DbLike,
   type Tx,
 } from "@erp/db";
 import { and, desc, eq } from "drizzle-orm";
+import { AccountingService } from "../accounting/accounting.service.js";
 import { AuditService } from "../kernel/audit.service.js";
+import { OutboxService } from "../kernel/outbox.service.js";
 import { DRIZZLE_DB, type Principal } from "../kernel/types.js";
 import type { CreateEmployeeDto, CreatePayrollRunDto, UpdateEmployeeDto } from "./dto.js";
 
@@ -30,6 +33,8 @@ function canReadAll(principal: Principal): boolean {
 export class HrService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DbLike,
+    private readonly accounting: AccountingService,
+    private readonly outbox: OutboxService,
     private readonly audit: AuditService,
   ) {}
 
@@ -214,6 +219,116 @@ export class HrService {
         .where(eq(payrollRuns.tenantId, tenantId))
         .orderBy(desc(payrollRuns.createdAt)),
     );
+  }
+
+  /**
+   * Post a prepared payroll run to the GL in tenant base currency:
+   * Dr Salaries Expense (5200) gross, Cr Tax Payable (2100) deductions,
+   * Cr Cash (1010) net. Zero legs are omitted.
+   */
+  async postPayrollRun(principal: Principal, runId: string, postingDate?: string) {
+    const tenantId = this.tenantOf(principal);
+    const date = postingDate ?? new Date().toISOString().slice(0, 10);
+    return withTenant(this.db, tenantId, async (tx) => {
+      const [run] = await tx
+        .select()
+        .from(payrollRuns)
+        .where(and(eq(payrollRuns.tenantId, tenantId), eq(payrollRuns.id, runId)))
+        .for("update");
+      if (!run) throw new DomainError("NOT_FOUND", `Payroll run ${runId} not found`);
+      if (run.status !== "draft") {
+        throw new DomainError("CONFLICT", `Payroll run is ${run.status}; only drafts can be posted`);
+      }
+      const lines = await tx.select().from(payrollLines).where(eq(payrollLines.runId, runId));
+      const gross = lines.reduce((s, l) => s + l.grossMinor, 0n);
+      const deductions = lines.reduce((s, l) => s + l.deductionsMinor, 0n);
+      const net = lines.reduce((s, l) => s + l.netMinor, 0n);
+      if (gross <= 0n) throw new DomainError("VALIDATION", "Payroll run has no gross amounts to post");
+
+      const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId));
+      const currency = (tenant?.baseCurrency ?? "USD").toUpperCase();
+      const salaryAccount = await this.accounting.getAccountByCodeInTx(tx, tenantId, "5200");
+      const journalLines = [
+        { accountId: salaryAccount.id, debitMinor: gross, creditMinor: 0n, description: `Payroll ${run.periodCode}` },
+      ];
+      if (deductions > 0n) {
+        const taxAccount = await this.accounting.getAccountByCodeInTx(tx, tenantId, "2100");
+        journalLines.push({ accountId: taxAccount.id, debitMinor: 0n, creditMinor: deductions, description: "Payroll deductions payable" });
+      }
+      if (net > 0n) {
+        const cashAccount = await this.accounting.getAccountByCodeInTx(tx, tenantId, "1010");
+        journalLines.push({ accountId: cashAccount.id, debitMinor: 0n, creditMinor: net, description: "Net pay" });
+      }
+      const journal = await this.accounting.postInTx(tx, {
+        tenantId,
+        actorUserId: principal.userId,
+        postingDate: date,
+        currency,
+        memo: `Payroll ${run.periodCode}`,
+        sourceModule: "hr",
+        sourceType: "payroll_run",
+        sourceId: run.id,
+        lines: journalLines,
+      });
+      await tx
+        .update(payrollRuns)
+        .set({ status: "posted", journalEntryId: journal.id })
+        .where(eq(payrollRuns.id, runId));
+      await this.outbox.emit(tx, {
+        tenantId,
+        type: "hr.payroll.posted.v1",
+        aggregateType: "payroll_run",
+        aggregateId: runId,
+        payload: {
+          payrollRunId: runId,
+          periodCode: run.periodCode,
+          grossMinor: gross.toString(),
+          deductionsMinor: deductions.toString(),
+          netMinor: net.toString(),
+          currency,
+          journalEntryId: journal.id,
+        },
+      });
+      await this.audit.record(tx, {
+        tenantId,
+        actorUserId: principal.userId,
+        action: "hr.payroll.posted",
+        entityType: "payroll_run",
+        entityId: runId,
+        after: { periodCode: run.periodCode, journalId: journal.id, grossMinor: gross.toString() },
+      });
+      return this.loadRunInTx(tx, tenantId, runId);
+    });
+  }
+
+  /** Payslip history for one employee (ABAC: own record or privileged roles). */
+  async payslipsForEmployee(principal: Principal, employeeId: string) {
+    const tenantId = this.tenantOf(principal);
+    return withTenant(this.db, tenantId, async (tx) => {
+      const emp = await this.loadInTx(tx, tenantId, employeeId);
+      if (!canReadAll(principal) && emp.userId !== principal.userId) {
+        throw new DomainError("NOT_FOUND", `Employee ${employeeId} not found`);
+      }
+      const rows = await tx
+        .select({
+          lineId: payrollLines.id,
+          periodCode: payrollRuns.periodCode,
+          runStatus: payrollRuns.status,
+          grossMinor: payrollLines.grossMinor,
+          deductionsMinor: payrollLines.deductionsMinor,
+          netMinor: payrollLines.netMinor,
+        })
+        .from(payrollLines)
+        .innerJoin(payrollRuns, eq(payrollRuns.id, payrollLines.runId))
+        .where(eq(payrollLines.employeeId, employeeId))
+        .orderBy(desc(payrollRuns.createdAt));
+      return rows.map((r) => ({
+        ...r,
+        grossMinor: r.grossMinor.toString(),
+        deductionsMinor: r.deductionsMinor.toString(),
+        netMinor: r.netMinor.toString(),
+      }));
+    });
   }
 
   async getPayrollRun(principal: Principal, runId: string) {

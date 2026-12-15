@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post } from "@nestjs/common";
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import { HrService } from "./hr.service.js";
-import { CreateEmployeeDto, CreatePayrollRunDto, UpdateEmployeeDto } from "./dto.js";
+import { CreateEmployeeDto, CreatePayrollRunDto, PostPayrollRunDto, UpdateEmployeeDto } from "./dto.js";
 import { CurrentPrincipal, RequirePermission } from "../kernel/decorators.js";
 import { PERMISSIONS } from "../kernel/permissions.js";
 import type { Principal } from "../kernel/types.js";
@@ -62,6 +62,24 @@ export class HrController {
   @ApiOperation({ summary: "List payroll runs" })
   listPayrollRuns(@CurrentPrincipal() principal: Principal) {
     return this.hr.listPayrollRuns(principal);
+  }
+
+  @Post("payroll-runs/:id/post")
+  @RequirePermission(PERMISSIONS.hrPayrollPrepare)
+  @ApiOperation({ summary: "Post a prepared payroll run to the GL (5200 / 2100 / 1010)" })
+  postPayrollRun(
+    @CurrentPrincipal() principal: Principal,
+    @Param("id") id: string,
+    @Body() dto: PostPayrollRunDto,
+  ) {
+    return this.hr.postPayrollRun(principal, id, dto.postingDate);
+  }
+
+  @Get("employees/:id/payslips")
+  @RequirePermission(PERMISSIONS.hrEmployeeRead)
+  @ApiOperation({ summary: "Payslip history for one employee (ABAC-scoped)" })
+  payslips(@CurrentPrincipal() principal: Principal, @Param("id") id: string) {
+    return this.hr.payslipsForEmployee(principal, id);
   }
 
   @Get("payroll-runs/:id")

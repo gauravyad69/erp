@@ -100,6 +100,12 @@ export class PayrollLineDto {
   deductionsMinor?: string;
 }
 
+export class PostPayrollRunDto {
+  @IsOptional()
+  @IsDateString()
+  postingDate?: string;
+}
+
 export class CreatePayrollRunDto {
   @ApiProperty({ example: "2026-12" })
   @IsString()

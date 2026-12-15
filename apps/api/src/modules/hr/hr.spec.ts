@@ -120,6 +120,36 @@ describe("HR module (employees ABAC + payroll inputs)", () => {
     expect(dup.status).toBe(409);
   });
 
+  it("posting a payroll run journals Dr Salaries / Cr Tax Payable / Cr Cash", async () => {
+    const H = () => authHeaders(ownerToken, tenantId);
+    const runs = await http().get("/api/v1/hr/payroll-runs").set(H());
+    const runId = (runs.body as Array<{ periodCode: string; id: string }>).find((r) => r.periodCode === "2026-12")!.id;
+
+    // ensure 5200 exists even on older seeds
+    await http().post("/api/v1/accounting/accounts").set(H()).send({ code: "5200", name: "Salaries Expense", type: "expense" });
+
+    const posted = await http().post(`/api/v1/hr/payroll-runs/${runId}/post`).set(H()).send({});
+    expect(posted.status).toBe(201);
+    expect(posted.body.status).toBe("posted");
+    expect(posted.body.journalEntryId).toBeTruthy();
+
+    const payslips = await http().get(`/api/v1/hr/employees/${emp1Id}/payslips`).set(H());
+    expect(payslips.status).toBe(200);
+    expect(payslips.body[0].netMinor).toBe("450000");
+
+    const tb = await http().get("/api/v1/accounting/trial-balance").set(H());
+    const rows = new Map(
+      (tb.body.rows as Array<{ accountCode: string; debit: string; credit: string }>).map((r) => [r.accountCode, r]),
+    );
+    expect(rows.get("5200")?.debit).toBe("8000.00"); // 500000 + 300000 gross
+    expect(rows.get("2100")?.credit).toBe("500.00");
+    expect(rows.get("1010")?.credit).toBe("7500.00");
+
+    // double post rejected
+    const again = await http().post(`/api/v1/hr/payroll-runs/${runId}/post`).set(H()).send({});
+    expect(again.status).toBe(409);
+  });
+
   it("payroll run rejects deductions exceeding gross", async () => {
     const H = () => authHeaders(ownerToken, tenantId);
     const res = await http()
