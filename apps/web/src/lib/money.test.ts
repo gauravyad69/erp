@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { decimalStringsEqual, formatDecimalString, sumDecimalStrings } from './money';
+import {
+  currencyExponent,
+  decimalStringsEqual,
+  formatDecimalString,
+  formatMinorUnits,
+  minorToDecimalString,
+  sumDecimalStrings,
+} from './money';
 
 describe('decimal-string money helpers', () => {
   it('formats decimal strings to at least two fraction digits', () => {
@@ -19,5 +26,20 @@ describe('decimal-string money helpers', () => {
   it('compares decimal strings regardless of scale', () => {
     expect(decimalStringsEqual('10.0', '10.00')).toBe(true);
     expect(decimalStringsEqual('10.01', '10.00')).toBe(false);
+  });
+
+  it('converts integer minor units to decimal strings per currency exponent', () => {
+    expect(currencyExponent('USD')).toBe(2);
+    expect(currencyExponent('JPY')).toBe(0);
+    expect(currencyExponent('BHD')).toBe(3);
+    expect(minorToDecimalString('129900', 'USD')).toBe('1299.00');
+    expect(minorToDecimalString('5', 'USD')).toBe('0.05');
+    expect(minorToDecimalString('500', 'JPY')).toBe('500');
+    expect(minorToDecimalString('1234', 'BHD')).toBe('1.234');
+    expect(minorToDecimalString('-250', 'USD')).toBe('-2.50');
+    expect(formatMinorUnits('129900', 'USD')).toBe('1299.00');
+    expect(formatMinorUnits('0', 'USD')).toBe('0.00');
+    expect(formatMinorUnits('500', 'JPY')).toBe('500');
+    expect(() => minorToDecimalString('12.99', 'USD')).toThrow();
   });
 });

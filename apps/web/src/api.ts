@@ -50,6 +50,31 @@ export interface InvoiceLineInput {
   quantity: string;
   unitPrice: string;
   accountCode: string;
+  /** Optional: stock out this item on issue (posts COGS at weighted-average cost). */
+  itemId?: string;
+  warehouseId?: string;
+}
+
+export interface InventoryItem {
+  id: string;
+  sku: string;
+  name: string;
+}
+
+export interface Warehouse {
+  id: string;
+  code: string;
+  name: string;
+}
+
+/** GET /inventory/items */
+export function getItems(): Promise<InventoryItem[]> {
+  return request<InventoryItem[]>('/inventory/items');
+}
+
+/** GET /inventory/warehouses */
+export function getWarehouses(): Promise<Warehouse[]> {
+  return request<Warehouse[]>('/inventory/warehouses');
 }
 
 export interface Invoice {
@@ -287,6 +312,94 @@ export function createPayment(input: CreatePaymentInput): Promise<Payment> {
 /** POST /payments/:id/void */
 export function voidPayment(id: string): Promise<Payment> {
   return request<Payment>(`/payments/${id}/void`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({}),
+  });
+}
+
+export interface Journal {
+  id: string;
+  number: string | null;
+  postingDate: string;
+  memo: string;
+  status: string;
+  sourceModule: string | null;
+  sourceType: string | null;
+  sourceId?: string | null;
+  reversesJournalId?: string | null;
+  reversedByJournalId?: string | null;
+  createdAt: string;
+  postedAt?: string | null;
+}
+
+export type JournalEntry = Journal;
+
+export interface JournalLine {
+  accountId: string;
+  /** Integer minor units as a string, e.g. "129900" for $1299.00. */
+  debitMinor: string;
+  /** Integer minor units as a string, e.g. "129900" for $1299.00. */
+  creditMinor: string;
+  currency: string;
+  description: string;
+  id?: string;
+  journalId?: string;
+}
+
+export interface JournalDetail extends Journal {
+  lines: JournalLine[];
+}
+
+export type JournalEntryDetail = JournalDetail;
+
+export interface Period {
+  id: string;
+  code: string;
+  startDate: string;
+  endDate: string;
+  isClosed: boolean;
+  createdAt?: string;
+}
+
+export type FiscalPeriod = Period;
+
+/** GET /accounting/journal-entries?limit=50 */
+export function getJournals(): Promise<Journal[]> {
+  return request<Journal[]>('/accounting/journal-entries?limit=50');
+}
+
+/** GET /accounting/journal-entries/:id */
+export function getJournal(id: string): Promise<JournalDetail> {
+  return request<JournalDetail>(`/accounting/journal-entries/${id}`);
+}
+
+/** POST /accounting/journal-entries/:id/post */
+export function postJournal(id: string): Promise<Journal> {
+  return request<Journal>(`/accounting/journal-entries/${id}/post`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({}),
+  });
+}
+
+/** POST /accounting/journal-entries/:id/reverse { postingDate? } */
+export function reverseJournal(id: string, postingDate?: string): Promise<Journal> {
+  return request<Journal>(`/accounting/journal-entries/${id}/reverse`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify(postingDate ? { postingDate } : {}),
+  });
+}
+
+/** GET /accounting/periods */
+export function getPeriods(): Promise<Period[]> {
+  return request<Period[]>('/accounting/periods');
+}
+
+/** POST /accounting/periods/:id/close */
+export function closePeriod(id: string): Promise<Period> {
+  return request<Period>(`/accounting/periods/${id}/close`, {
     method: 'POST',
     headers: { 'Idempotency-Key': crypto.randomUUID() },
     body: JSON.stringify({}),

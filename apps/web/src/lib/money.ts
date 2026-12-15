@@ -69,3 +69,51 @@ export function decimalStringsEqual(a: string, b: string): boolean {
   const scale = Math.max(parsedA.fracPart.length, parsedB.fracPart.length);
   return toScaledBigInt(parsedA, scale) === toScaledBigInt(parsedB, scale);
 }
+
+/**
+ * Minor-unit exponents for the currencies that differ from the ISO default
+ * of 2 (mirrors `currencyExponent` in packages/core): JPY/KRW/VND have no
+ * minor unit, BHD/IQD/JOD/KWD/OMR/TND use thousandths.
+ */
+const CURRENCY_EXPONENTS: Record<string, number> = {
+  JPY: 0,
+  KRW: 0,
+  VND: 0,
+  BHD: 3,
+  IQD: 3,
+  JOD: 3,
+  KWD: 3,
+  OMR: 3,
+  TND: 3,
+};
+
+export function currencyExponent(currency: string): number {
+  return CURRENCY_EXPONENTS[(currency || 'USD').toUpperCase()] ?? 2;
+}
+
+/**
+ * Convert an integer minor-unit string (e.g. "129900" for $1299.00) to its
+ * decimal string by inserting the decimal point per the currency exponent.
+ * String manipulation only — never parsed through a float.
+ */
+export function minorToDecimalString(minor: string, currency: string): string {
+  const raw = String(minor).trim();
+  if (!/^[+-]?\d+$/.test(raw)) {
+    throw new Error(`Invalid minor amount: ${minor}`);
+  }
+  const digits = raw.replace(/^[+-]/, '').replace(/^0+(?=\d)/, '');
+  const negative = raw.startsWith('-') && digits !== '0';
+  const exponent = currencyExponent(currency);
+  if (exponent === 0) {
+    return `${negative ? '-' : ''}${digits}`;
+  }
+  const padded = digits.padStart(exponent + 1, '0');
+  const intPart = padded.slice(0, padded.length - exponent);
+  const fracPart = padded.slice(padded.length - exponent);
+  return `${negative ? '-' : ''}${intPart}.${fracPart}`;
+}
+
+/** Format integer minor units for display, e.g. ("129900", "USD") -> "1299.00". */
+export function formatMinorUnits(minor: string, currency: string): string {
+  return formatDecimalString(minorToDecimalString(minor, currency), currencyExponent(currency));
+}
