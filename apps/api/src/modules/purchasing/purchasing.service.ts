@@ -120,6 +120,7 @@ export class PurchasingService {
         actorUserId,
         postingDate,
         currency,
+        fxRate: dto.fxRate,
         memo: `Purchase bill ${bill.number}`,
         sourceModule: "purchasing",
         sourceType: "bill",

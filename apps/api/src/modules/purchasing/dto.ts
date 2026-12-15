@@ -39,6 +39,12 @@ export class CreateBillDto {
   @IsDateString()
   dueDate?: string;
 
+  @ApiProperty({ required: false, description: "FX rate (base per 1 unit of currency) when currency != tenant base currency" })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+(\.\d{1,8})?$/, { message: "fxRate must be a positive decimal string" })
+  fxRate?: string;
+
   @ApiProperty({ type: [InvoiceLineDto] })
   @IsArray()
   @ArrayMinSize(1)
