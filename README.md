@@ -41,9 +41,10 @@ Web dev server: `pnpm dev:web`. Full check: `pnpm verify`
 | ------------ | -------------------------------------------------------------------- |
 | `kernel`     | Tenancy, users/memberships, auth, permissions registry, audit        |
 | `accounting` | Chart of accounts, journal posting/reversal, periods, trial balance  |
-| `inventory`  | Items, warehouses, stock movements                                   |
-| `sales`      | Customers, sales invoices; emits `sales.invoice.issued.v1`           |
+| `inventory`  | Items, warehouses, stock movements, weighted-average costing         |
+| `sales`      | Customers, sales invoices (+ COGS on item lines); emits `sales.invoice.issued.v1` |
 | `purchasing` | Suppliers, purchase orders/bills                                     |
+| `payments`   | Receipts/supplier payments allocated to invoices/bills; settlement   |
 | `hr`         | Employees and payroll inputs                                         |
 | `platform`   | Outbox relay, jobs, configuration, health                            |
 
@@ -59,6 +60,10 @@ holds the Drizzle schema, migrations, and seed (@erp/db).
    tax applies). Replays are deduped by a unique source-event constraint.
 3. The trial balance aggregates posted journal lines per account; total
    debits equal total credits by construction, queryable per tenant/period.
+4. A customer receipt allocated to the invoice posts Dr cash / Cr accounts
+   receivable and settles it (`posted → partially_paid → paid`); item-linked
+   lines stock out at weighted-average cost with a Dr COGS / Cr inventory
+   journal in the same transaction.
 
 A wrong posting is fixed by posting a reversal journal — never by editing.
 
