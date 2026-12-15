@@ -15,6 +15,7 @@ export interface AuthUser {
 
 export interface LoginResponse {
   accessToken: string;
+  refreshToken: string;
   user: AuthUser;
   tenantId: string;
 }
@@ -53,6 +54,8 @@ export interface InvoiceLineInput {
   /** Optional: stock out this item on issue (posts COGS at weighted-average cost). */
   itemId?: string;
   warehouseId?: string;
+  /** Optional tax rate as a decimal string, e.g. "10" or "7.5" (percent). */
+  taxRatePercent?: string;
 }
 
 export interface InventoryItem {
@@ -81,7 +84,12 @@ export interface Invoice {
   id: string;
   number: string;
   customerName: string;
+  /** Tax-inclusive total, decimal string. */
   total: string;
+  /** Pre-tax total, decimal string. */
+  netTotal: string;
+  /** Tax total, decimal string. */
+  taxTotal: string;
   status: string;
   currency: string;
 }
@@ -112,6 +120,7 @@ export class ApiError extends Error {
 }
 
 const TOKEN_KEY = 'erp.accessToken';
+const REFRESH_TOKEN_KEY = 'erp.refreshToken';
 const TENANT_KEY = 'erp.tenantId';
 const USER_KEY = 'erp.user';
 
@@ -121,6 +130,10 @@ export const API_BASE_URL: string = (
 
 export function getAccessToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
+}
+
+export function getRefreshToken(): string | null {
+  return localStorage.getItem(REFRESH_TOKEN_KEY);
 }
 
 export function getTenantId(): string | null {
@@ -152,12 +165,18 @@ export function getStoredUser(): AuthUser | null {
 
 export function storeAuth(data: LoginResponse): void {
   localStorage.setItem(TOKEN_KEY, data.accessToken);
+  if (data.refreshToken) {
+    localStorage.setItem(REFRESH_TOKEN_KEY, data.refreshToken);
+  } else {
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
+  }
   localStorage.setItem(TENANT_KEY, data.tenantId);
   localStorage.setItem(USER_KEY, JSON.stringify(data.user));
 }
 
 export function clearAuth(): void {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_TOKEN_KEY);
   localStorage.removeItem(TENANT_KEY);
   localStorage.removeItem(USER_KEY);
 }
@@ -172,7 +191,12 @@ function errorMessage(status: number, body: ApiErrorBody | null): string {
   return `Request failed (${status})`;
 }
 
-async function request<T>(path: string, init: RequestInit = {}, authenticated = true): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  authenticated = true,
+  isRetry = false,
+): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
   if (init.body !== undefined) {
@@ -194,7 +218,33 @@ async function request<T>(path: string, init: RequestInit = {}, authenticated = 
     } catch {
       body = null;
     }
-    throw new ApiError(response.status, errorMessage(response.status, body), body);
+    const apiError = new ApiError(response.status, errorMessage(response.status, body), body);
+
+    // Access tokens are short-lived: on a 401, try ONE token refresh and
+    // retry the original request once. isRetry (and the auth-path check)
+    // guard against refresh/retry loops.
+    const isAuthPath = path.startsWith('/auth/login') || path.startsWith('/auth/refresh');
+    if (response.status === 401 && authenticated && !isRetry && !isAuthPath) {
+      const refreshToken = getRefreshToken();
+      if (refreshToken) {
+        try {
+          const refreshed = await request<LoginResponse>(
+            '/auth/refresh',
+            { method: 'POST', body: JSON.stringify({ refreshToken }) },
+            false,
+            true,
+          );
+          storeAuth(refreshed);
+          return request<T>(path, init, authenticated, true);
+        } catch {
+          clearAuth();
+          throw apiError;
+        }
+      }
+      // No refresh token to recover the session with.
+      clearAuth();
+    }
+    throw apiError;
   }
 
   if (response.status === 204) {
@@ -203,7 +253,7 @@ async function request<T>(path: string, init: RequestInit = {}, authenticated = 
   return (await response.json()) as T;
 }
 
-/** POST /auth/login { email, password } -> { accessToken, user, tenantId } */
+/** POST /auth/login { email, password } -> { accessToken, refreshToken, user, tenantId } */
 export async function login(email: string, password: string): Promise<LoginResponse> {
   const data = await request<LoginResponse>(
     '/auth/login',
@@ -212,6 +262,26 @@ export async function login(email: string, password: string): Promise<LoginRespo
   );
   storeAuth(data);
   return data;
+}
+
+/**
+ * POST /auth/logout { refreshToken } (best-effort), then clear stored auth.
+ * Always clears local auth, even if the server call fails.
+ */
+export async function logout(): Promise<void> {
+  const refreshToken = getRefreshToken();
+  if (refreshToken) {
+    try {
+      await request<unknown>(
+        '/auth/logout',
+        { method: 'POST', body: JSON.stringify({ refreshToken }) },
+        false,
+      );
+    } catch {
+      // Best-effort: local sign-out proceeds regardless.
+    }
+  }
+  clearAuth();
 }
 
 /** GET /accounting/trial-balance */
@@ -403,5 +473,69 @@ export function closePeriod(id: string): Promise<Period> {
     method: 'POST',
     headers: { 'Idempotency-Key': crypto.randomUUID() },
     body: JSON.stringify({}),
+  });
+}
+
+export interface Employee {
+  id: string;
+  code: string;
+  name: string;
+  email: string | null;
+  department: string;
+  jobTitle: string;
+  status: string;
+}
+
+export interface CreateEmployeeInput {
+  code: string;
+  name: string;
+  email?: string;
+  department?: string;
+  jobTitle?: string;
+}
+
+/** GET /hr/employees */
+export function getEmployees(): Promise<Employee[]> {
+  return request<Employee[]>('/hr/employees');
+}
+
+/** POST /hr/employees */
+export function createEmployee(input: CreateEmployeeInput): Promise<Employee> {
+  return request<Employee>('/hr/employees', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** POST /hr/employees/:id/terminate */
+export function terminateEmployee(id: string): Promise<Employee> {
+  return request<Employee>(`/hr/employees/${id}/terminate`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export interface PayrollRun {
+  id: string;
+  periodCode: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface CreatePayrollRunInput {
+  periodCode: string;
+  lines: Array<{ employeeId: string; grossMinor: string; deductionsMinor?: string }>;
+}
+
+/** GET /hr/payroll-runs */
+export function getPayrollRuns(): Promise<PayrollRun[]> {
+  return request<PayrollRun[]>('/hr/payroll-runs');
+}
+
+/** POST /hr/payroll-runs */
+export function createPayrollRun(input: CreatePayrollRunInput): Promise<PayrollRun> {
+  return request<PayrollRun>('/hr/payroll-runs', {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
 }
