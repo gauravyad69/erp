@@ -1,0 +1,227 @@
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { createInvoice, getInvoices } from '../api';
+import type { InvoiceLineInput } from '../api';
+import { formatDecimalString } from '../lib/money';
+
+const EMPTY_LINE: InvoiceLineInput = {
+  description: '',
+  quantity: '1',
+  unitPrice: '0.00',
+  accountCode: '',
+};
+
+export default function InvoicesPage() {
+  const queryClient = useQueryClient();
+  const [customerName, setCustomerName] = useState('');
+  const [currency, setCurrency] = useState('USD');
+  const [lines, setLines] = useState<InvoiceLineInput[]>([{ ...EMPTY_LINE }]);
+
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ['invoices'],
+    queryFn: getInvoices,
+  });
+
+  const mutation = useMutation({
+    mutationFn: createInvoice,
+    onSuccess: async () => {
+      setCustomerName('');
+      setLines([{ ...EMPTY_LINE }]);
+      await queryClient.invalidateQueries({ queryKey: ['invoices'] });
+    },
+  });
+
+  function updateLine(index: number, patch: Partial<InvoiceLineInput>): void {
+    setLines((current) =>
+      current.map((line, lineIndex) => (lineIndex === index ? { ...line, ...patch } : line)),
+    );
+  }
+
+  function addLine(): void {
+    setLines((current) => [...current, { ...EMPTY_LINE }]);
+  }
+
+  function removeLine(index: number): void {
+    setLines((current) =>
+      current.length <= 1 ? current : current.filter((_, lineIndex) => lineIndex !== index),
+    );
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    mutation.mutate({
+      customerName: customerName.trim(),
+      currency: currency.trim().toUpperCase(),
+      lines: lines.map((line) => ({
+        description: line.description.trim(),
+        quantity: line.quantity.trim(),
+        unitPrice: line.unitPrice.trim(),
+        accountCode: line.accountCode.trim(),
+      })),
+    });
+  }
+
+  return (
+    <section>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Invoices</h1>
+          <p className="muted">Sales invoices for this tenant.</p>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2 className="section-title">Create invoice</h2>
+        {mutation.isError ? (
+          <div className="alert alert-error" role="alert">
+            {mutation.error instanceof Error ? mutation.error.message : 'Failed to create invoice.'}
+          </div>
+        ) : null}
+        {mutation.isSuccess ? (
+          <div className="alert alert-success" role="status">
+            Invoice created.
+          </div>
+        ) : null}
+
+        <form onSubmit={handleSubmit}>
+          <div className="form-row">
+            <label className="field field-inline field-grow" htmlFor="invoice-customer">
+              <span className="field-label">Customer</span>
+              <input
+                id="invoice-customer"
+                className="input"
+                required
+                value={customerName}
+                onChange={(event) => setCustomerName(event.target.value)}
+                placeholder="Acme Inc."
+              />
+            </label>
+            <label className="field field-inline" htmlFor="invoice-currency">
+              <span className="field-label">Currency</span>
+              <input
+                id="invoice-currency"
+                className="input currency-input"
+                required
+                maxLength={3}
+                value={currency}
+                onChange={(event) => setCurrency(event.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="lines-block">
+            <span className="field-label">Lines</span>
+            {lines.map((line, index) => (
+              <div className="form-row invoice-line" key={index}>
+                <label className="field field-inline field-grow" htmlFor={`line-desc-${index}`}>
+                  <span className="field-label">Description</span>
+                  <input
+                    id={`line-desc-${index}`}
+                    className="input"
+                    required
+                    value={line.description}
+                    onChange={(event) => updateLine(index, { description: event.target.value })}
+                    placeholder="Consulting services"
+                  />
+                </label>
+                <label className="field field-inline field-narrow" htmlFor={`line-qty-${index}`}>
+                  <span className="field-label">Quantity</span>
+                  <input
+                    id={`line-qty-${index}`}
+                    className="input"
+                    required
+                    inputMode="decimal"
+                    value={line.quantity}
+                    onChange={(event) => updateLine(index, { quantity: event.target.value })}
+                  />
+                </label>
+                <label className="field field-inline" htmlFor={`line-price-${index}`}>
+                  <span className="field-label">Unit price</span>
+                  <input
+                    id={`line-price-${index}`}
+                    className="input"
+                    required
+                    inputMode="decimal"
+                    value={line.unitPrice}
+                    onChange={(event) => updateLine(index, { unitPrice: event.target.value })}
+                  />
+                </label>
+                <label className="field field-inline" htmlFor={`line-account-${index}`}>
+                  <span className="field-label">Account code</span>
+                  <input
+                    id={`line-account-${index}`}
+                    className="input"
+                    required
+                    value={line.accountCode}
+                    onChange={(event) => updateLine(index, { accountCode: event.target.value })}
+                    placeholder="4000"
+                  />
+                </label>
+                <button
+                  className="btn btn-ghost"
+                  type="button"
+                  onClick={() => removeLine(index)}
+                  disabled={lines.length <= 1}
+                  aria-label={`Remove line ${index + 1}`}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button className="btn btn-outline" type="button" onClick={addLine}>
+              Add line
+            </button>
+          </div>
+
+          <button className="btn btn-primary" type="submit" disabled={mutation.isPending}>
+            {mutation.isPending ? 'Creating…' : 'Create invoice'}
+          </button>
+        </form>
+      </div>
+
+      {isLoading ? <p className="muted">Loading invoices…</p> : null}
+      {isError ? (
+        <div className="alert alert-error" role="alert">
+          {error instanceof Error ? error.message : 'Failed to load invoices.'}
+        </div>
+      ) : null}
+
+      {data ? (
+        <div className="card table-card">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Number</th>
+                <th>Customer</th>
+                <th>Total</th>
+                <th>Currency</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.map((invoice) => (
+                <tr key={invoice.id}>
+                  <td className="mono">{invoice.number}</td>
+                  <td>{invoice.customerName}</td>
+                  <td className="mono">{formatDecimalString(invoice.total)}</td>
+                  <td>{invoice.currency}</td>
+                  <td>
+                    <span className="badge badge-muted">{invoice.status}</span>
+                  </td>
+                </tr>
+              ))}
+              {data.length === 0 ? (
+                <tr>
+                  <td className="muted" colSpan={5}>
+                    No invoices yet.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </section>
+  );
+}

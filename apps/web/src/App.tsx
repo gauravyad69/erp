@@ -1,0 +1,79 @@
+import { useState } from 'react';
+import { clearAuth, getStoredUser, getTenantId } from './api';
+import type { AuthUser, LoginResponse } from './api';
+import LoginPage from './pages/LoginPage';
+import DashboardPage from './pages/DashboardPage';
+import AccountsPage from './pages/AccountsPage';
+import InvoicesPage from './pages/InvoicesPage';
+
+type Route = 'dashboard' | 'accounts' | 'invoices';
+
+const NAV_ITEMS: { route: Route; label: string }[] = [
+  { route: 'dashboard', label: 'Dashboard' },
+  { route: 'accounts', label: 'Accounts' },
+  { route: 'invoices', label: 'Invoices' },
+];
+
+export default function App() {
+  const [route, setRoute] = useState<Route>('dashboard');
+  const [user, setUser] = useState<AuthUser | null>(() => getStoredUser());
+  const [tenantId, setTenantId] = useState<string | null>(() => getTenantId());
+
+  // A stored user without a tenant/token (e.g. partially cleared storage)
+  // is treated as signed out.
+  const signedIn = user !== null && tenantId !== null;
+
+  function handleLoggedIn(data: LoginResponse): void {
+    setUser(data.user);
+    setTenantId(data.tenantId);
+    setRoute('dashboard');
+  }
+
+  function handleLogout(): void {
+    clearAuth();
+    setUser(null);
+    setTenantId(null);
+    setRoute('dashboard');
+  }
+
+  if (!signedIn) {
+    return <LoginPage onLoggedIn={handleLoggedIn} />;
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="sidebar-brand">ERP</div>
+        <nav className="sidebar-nav" aria-label="Primary">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.route}
+              type="button"
+              className={route === item.route ? 'nav-item nav-item-active' : 'nav-item'}
+              aria-current={route === item.route ? 'page' : undefined}
+              onClick={() => setRoute(item.route)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="sidebar-user">
+            <span className="sidebar-user-name">{user.name}</span>
+            <span className="sidebar-user-email">{user.email}</span>
+            {tenantId ? <span className="sidebar-tenant mono">Tenant {tenantId}</span> : null}
+          </div>
+          <button className="btn btn-outline btn-block" type="button" onClick={handleLogout}>
+            Sign out
+          </button>
+        </div>
+      </aside>
+
+      <main className="main">
+        {route === 'dashboard' ? <DashboardPage /> : null}
+        {route === 'accounts' ? <AccountsPage /> : null}
+        {route === 'invoices' ? <InvoicesPage /> : null}
+      </main>
+    </div>
+  );
+}
